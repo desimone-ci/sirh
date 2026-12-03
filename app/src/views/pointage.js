@@ -1,0 +1,224 @@
+// Grille de pointage : agents × jours de la période, saisie au clavier comme dans Excel.
+import { api } from '../api.js';
+import { S, loadPointages, ctxFor, isLocked, loadAll, emit } from '../store.js';
+import { h, icon, toast, errMsg, modal, field, sel, inp, norm, hh, fr, frLong, confirmDlg } from '../ui.js';
+import { iso, addDays, periodOf, periodLabel, periodOvertime, dayHours, modeleResolver } from '../calc.js';
+import { exportPointage } from '../xl.js';
+
+const KEYS = { d: 'D', n: 'N', o: 'OFF', c: 'CN', a: 'AB', m: 'MA', p: 'PM', i: 'MI' };
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const st = { dep: null, q: '' };
+
+export async function render(root) {
+  let period = S.period, pm = new Map(), days = [], rows = [], cur = null, anchor = null, selR = null;
+  const pending = new Map(); let flushT = null, busy = 0;
+  if (!st.dep || !S.departements.some((d) => d.id === st.dep)) st.dep = S.departements[0]?.id ?? null;
+
+  const sync = h('span', { class: 'syncst okk' }, 'Enregistré');
+  const plabel = h('b', { style: 'font-size:14px;min-width:230px;text-align:center' });
+  const q = h('input', { class: 'inp', placeholder: 'Filtrer les agents…', style: 'width:200px', value: st.q });
+  const lockBtn = h('button', { class: 'btn' });
+  const top = h('div', { class: 'pg-top' },
+    h('button', { class: 'btn ghost', title: 'Période précédente', onclick: () => go(-1) }, icon('chevl')), plabel,
+    h('button', { class: 'btn ghost', title: 'Période suivante', onclick: () => go(1) }, icon('chevr')),
+    h('button', { class: 'btn sm', onclick: () => { period = periodOf(new Date(), Number(S.params.periode_jour_debut || 16)); load(); } }, 'Aujourd\'hui'),
+    h('span', { class: 'sp' }), q, sync,
+    h('button', { class: 'btn', onclick: cycleDlg, title: 'Remplir les cellules sélectionnées avec un cycle de rotation' }, icon('wand'), 'Cycle'),
+    lockBtn,
+    h('button', { class: 'btn', onclick: exportDlg }, icon('print'), 'Exporter pour signature'));
+  const depsBar = h('div', { class: 'depts' });
+  const wrap = h('div', { class: 'gridwrap', tabindex: 0 });
+  const legend = h('div', { class: 'legend' });
+  root.replaceChildren(top, depsBar, wrap, legend);
+  q.oninput = () => { st.q = q.value; draw(); };
+
+  function go(n) { const d = n > 0 ? addDays(period.fin, 1) : addDays(period.debut, -1); period = periodOf(d, Number(S.params.periode_jour_debut || 16)); load(); }
+
+  async function load() {
+    S.period = period; plabel.textContent = periodLabel(period);
+    days = []; for (let d = period.debut; d <= period.fin; d = addDays(d, 1)) days.push(iso(d));
+    wrap.innerHTML = '<div class="empty">Chargement du pointage…</div>';
+    try { pm = await loadPointages(addDays(period.debut, -6), period.fin); } catch (e) { wrap.innerHTML = ''; wrap.append(h('div', { class: 'empty' }, h('b', {}, 'Erreur'), errMsg(e))); return; }
+    draw();
+  }
+
+  function agentsOf(depId) {
+    const p0 = iso(period.debut);
+    return S.agents.filter((a) => a.departement_id === depId && (a.statut !== 'Sorti' || (a.date_sortie && a.date_sortie >= p0) || pm.has(a.id)))
+      .sort((a, b) => (S.equipes.find((e) => e.id === a.equipe_id)?.ordre ?? 9999) - (S.equipes.find((e) => e.id === b.equipe_id)?.ordre ?? 9999) || (a._eq || '').localeCompare(b._eq || '') || a.ordre - b.ordre);
+  }
+
+  function draw() {
+    depsBar.replaceChildren(...S.departements.map((d) => { const n = S.agents.filter((a) => a.departement_id === d.id && a.statut !== 'Sorti').length; if (!n) return null;
+      return h('button', { class: d.id === st.dep ? 'on' : '', onclick: () => { st.dep = d.id; cur = anchor = selR = null; draw(); } }, d.nom, h('small', {}, n)); }));
+    const locked = S.periodes.find((p) => p.statut === 'validee' && String(p.debut).slice(0, 10) === iso(period.debut) && (!p.departement_id || p.departement_id === st.dep));
+    lockBtn.replaceChildren(icon(locked ? 'unlock' : 'lock'), locked ? 'Déverrouiller' : 'Valider la période');
+    lockBtn.onclick = () => toggleLock(locked);
+    const qq = norm(st.q);
+    rows = agentsOf(st.dep).filter((a) => !qq || a._search.includes(qq));
+    const T = iso(new Date());
+    let html = '<table class="pg"><thead><tr><th class="sticky agent" style="text-align:left;padding-left:10px">Agent <span style="font-weight:400;color:var(--faint)">(' + rows.length + ')</span></th>';
+    for (const d of days) { const dt = new Date(d + 'T00:00:00Z'); const fe = S.feries.get(d); const we = dt.getUTCDay() === 0;
+      html += `<th class="${fe ? 'fe' : we ? 'we' : ''}${d === T ? ' td' : ''}" title="${esc(frLong(d))}${fe ? ' — ' + esc(fe) : ''}">${'DLMMJVS'[dt.getUTCDay()]}<b>${dt.getUTCDate()}</b></th>`; }
+    html += '<th class="tot" title="Postes de jour">D</th><th class="tot" title="Postes de nuit">N</th><th class="tot" title="Repos">OFF</th><th class="tot" title="Absences, congés, maladie…">Abs.</th><th class="tot" title="Heures supplémentaires de la période">H.S.</th></tr></thead><tbody>';
+    let lastEq;
+    rows.forEach((a, ri) => {
+      if (a._eq !== lastEq) { lastEq = a._eq; html += `<tr class="grp"><td class="sticky">${esc(a._eq || 'Sans équipe')}</td><td colspan="${days.length + 5}"></td></tr>`; }
+      const lk = isLocked(days[0], a.departement_id);
+      html += `<tr data-r="${ri}"><td class="sticky agent" data-a="${esc(a.id)}" title="${esc(a.nom_complet)} — ${esc(a.fonction || '')}"><small>${esc(a.matricule || '—')}</small>${esc(a.nom_complet)}</td>`;
+      const pmap = pm.get(a.id);
+      days.forEach((d, ci) => { const p = pmap?.get(d); const c = p ? S.codes[p.code] : null; const fe = S.feries.has(d), we = new Date(d + 'T00:00:00Z').getUTCDay() === 0;
+        const ov = p && (p.debut || p.fin || p.heures != null || p.pause != null || p.note);
+        html += `<td class="c${fe ? ' fe' : we ? ' we' : ''}${ov ? ' ov' : ''}${lk ? ' lock' : ''}" data-r="${ri}" data-c="${ci}">${p ? `<span style="${spanStyle(c)}">${esc(p.code)}</span>` : ''}</td>`; });
+      html += totals(a) + '</tr>';
+    });
+    html += '</tbody></table>';
+    if (!rows.length) html = '<div class="empty"><b>Aucun agent</b>Ce département n\'a pas d\'agent actif' + (st.q ? ' pour ce filtre' : '') + '.</div>';
+    wrap.innerHTML = html; paintSel();
+    legend.replaceChildren(h('b', { style: 'color:var(--ink-2)' }, 'Saisie rapide :'),
+      ...Object.entries(KEYS).map(([k, c]) => h('span', {}, h('kbd', {}, k.toUpperCase()), h('span', { class: 'code', style: spanStyle(S.codes[c]) }, c))),
+      h('span', {}, h('kbd', {}, 'Suppr'), 'effacer'), h('span', {}, h('kbd', {}, 'Entrée'), 'détail / horaires'), h('span', {}, h('kbd', {}, 'Ctrl V'), 'coller depuis Excel'),
+      h('span', { style: 'margin-left:auto' }, h('span', { class: 'dot', style: 'background:var(--warn)' }), 'horaire modifié'));
+  }
+  function spanStyle(c) { if (!c) return ''; if (c.code === 'D') return 'color:var(--ink-2)'; if (c.code === 'OFF') return 'color:var(--faint)'; return `background:${c.couleur}1f;color:${c.couleur}`; }
+  function totals(a) {
+    const pmap = pm.get(a.id) || new Map(); let D = 0, N = 0, O = 0, X = 0;
+    for (const d of days) { const p = pmap.get(d); if (!p) continue; if (p.code === 'D') D++; else if (p.code === 'N') N++; else if (p.code === 'OFF') O++; else if (!S.codes[p.code]?.travail) X++; }
+    const r = periodOvertime(a, pmap, period, ctxFor(a));
+    return `<td class="tot">${D || ''}</td><td class="tot">${N || ''}</td><td class="tot">${O || ''}</td><td class="tot">${X || ''}</td><td class="tot hs" title="15 % : ${hh(r.h15)} · 50 % : ${hh(r.h50)} · 75 % : ${hh(r.h75)} · 100 % : ${hh(r.h100)}">${hh(r.hsup)}</td>`;
+  }
+  function refreshRow(ri) {
+    const a = rows[ri]; const tr = wrap.querySelector(`tr[data-r="${ri}"]`); if (!tr) return;
+    const pmap = pm.get(a.id);
+    tr.querySelectorAll('td.c').forEach((td) => { const d = days[+td.dataset.c]; const p = pmap?.get(d); const c = p ? S.codes[p.code] : null;
+      td.innerHTML = p ? `<span style="${spanStyle(c)}">${esc(p.code)}</span>` : ''; td.classList.toggle('ov', !!(p && (p.debut || p.fin || p.heures != null || p.pause != null || p.note))); });
+    tr.querySelectorAll('td.tot').forEach((t) => t.remove());
+    tr.insertAdjacentHTML('beforeend', totals(a));
+  }
+
+  /* ---------- sélection ---------- */
+  function paintSel() {
+    wrap.querySelectorAll('td.sel,td.cur').forEach((t) => t.classList.remove('sel', 'cur'));
+    if (!cur) return;
+    const [r0, r1] = [Math.min(anchor[0], cur[0]), Math.max(anchor[0], cur[0])], [c0, c1] = [Math.min(anchor[1], cur[1]), Math.max(anchor[1], cur[1])];
+    selR = { r0, r1, c0, c1 };
+    if (r0 !== r1 || c0 !== c1) for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) wrap.querySelector(`td.c[data-r="${r}"][data-c="${c}"]`)?.classList.add('sel');
+    const td = wrap.querySelector(`td.c[data-r="${cur[0]}"][data-c="${cur[1]}"]`); td?.classList.add('cur');
+  }
+  function scrollTo() { const td = wrap.querySelector(`td.c[data-r="${cur[0]}"][data-c="${cur[1]}"]`); if (!td) return;
+    const w = wrap.getBoundingClientRect(), r = td.getBoundingClientRect(); const left = 250;
+    if (r.left < w.left + left) wrap.scrollLeft -= w.left + left - r.left; if (r.right > w.right) wrap.scrollLeft += r.right - w.right + 6;
+    if (r.top < w.top + 40) wrap.scrollTop -= w.top + 40 - r.top; if (r.bottom > w.bottom) wrap.scrollTop += r.bottom - w.bottom + 6; }
+  let dragging = false;
+  wrap.addEventListener('mousedown', (e) => { const td = e.target.closest('td.c'); if (!td) { const ag = e.target.closest('td.agent'); if (ag) import('./personnel.js').then((m) => m.openAgent(ag.dataset.a)); return; }
+    const p = [+td.dataset.r, +td.dataset.c]; if (e.shiftKey && cur) cur = p; else { cur = p; anchor = p; } dragging = true; paintSel(); wrap.focus({ preventScroll: true }); });
+  wrap.addEventListener('mouseover', (e) => { if (!dragging) return; const td = e.target.closest('td.c'); if (!td) return; cur = [+td.dataset.r, +td.dataset.c]; paintSel(); });
+  const up = () => { dragging = false; }; document.addEventListener('mouseup', up);
+  wrap.addEventListener('dblclick', (e) => { const td = e.target.closest('td.c'); if (td) detail(+td.dataset.r, +td.dataset.c, td); });
+
+  wrap.addEventListener('keydown', (e) => {
+    if (!cur || e.target !== wrap) return;
+    const mv = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], Tab: [0, e.shiftKey ? -1 : 1] }[e.key];
+    if (mv) { e.preventDefault(); const n = [Math.max(0, Math.min(rows.length - 1, cur[0] + mv[0])), Math.max(0, Math.min(days.length - 1, cur[1] + mv[1]))];
+      if (e.shiftKey && e.key !== 'Tab') cur = n; else { cur = n; anchor = n; } paintSel(); scrollTo(); return; }
+    if (e.key === 'Enter') { e.preventDefault(); const td = wrap.querySelector(`td.c[data-r="${cur[0]}"][data-c="${cur[1]}"]`); detail(cur[0], cur[1], td); return; }
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); applySel(null); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); copySel(); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const code = KEYS[e.key.toLowerCase()];
+    if (code) { e.preventDefault(); applySel(code); if (selR.r0 === selR.r1 && selR.c0 === selR.c1) { cur = [cur[0], Math.min(days.length - 1, cur[1] + 1)]; anchor = cur; paintSel(); scrollTo(); } }
+  });
+  wrap.addEventListener('paste', (e) => {
+    if (!cur) return; const t = e.clipboardData.getData('text/plain'); if (!t) return; e.preventDefault();
+    const lines = t.replace(/\r/g, '').split('\n').filter((l, i, arr) => l.length || i < arr.length - 1);
+    let n = 0, bad = 0;
+    lines.forEach((l, i) => l.split('\t').forEach((v, j) => { const r = cur[0] + i, c = cur[1] + j; if (r >= rows.length || c >= days.length) return; const code = v.trim().toUpperCase();
+      if (code && !S.codes[code]) { bad++; return; } if (setCell(r, c, code || null)) n++; }));
+    for (let i = 0; i < lines.length; i++) refreshRow(cur[0] + i);
+    toast(`${n} cellule(s) collée(s)${bad ? ` · ${bad} code(s) inconnu(s) ignoré(s)` : ''}.`);
+  });
+  async function copySel() { const { r0, r1, c0, c1 } = selR; const out = [];
+    for (let r = r0; r <= r1; r++) { const a = rows[r]; const line = []; for (let c = c0; c <= c1; c++) line.push(pm.get(a.id)?.get(days[c])?.code || ''); out.push(line.join('\t')); }
+    try { await navigator.clipboard.writeText(out.join('\n')); toast('Copié.'); } catch (e) {} }
+
+  /* ---------- écriture ---------- */
+  function setCell(r, c, code, extra) {
+    const a = rows[r], d = days[c]; if (!a) return false;
+    if (isLocked(d, a.departement_id)) { toast('Période validée : déverrouillez-la pour modifier.', 'bad'); return false; }
+    if (!pm.has(a.id)) pm.set(a.id, new Map());
+    const m = pm.get(a.id), old = m.get(d);
+    if (!code) { if (!old) return false; m.delete(d); pending.set(a.id + '|' + d, { del: true, agent_id: a.id, jour: d, old }); }
+    else { const keep = extra || (old && old.code === code ? old : {}); const row = { agent_id: a.id, jour: d, code, debut: keep.debut ?? null, fin: keep.fin ?? null, pause: keep.pause ?? null, heures: keep.heures ?? null, note: keep.note ?? null };
+      m.set(d, row); pending.set(a.id + '|' + d, { row, old }); }
+    schedule(); return true;
+  }
+  function applySel(code) { const { r0, r1, c0, c1 } = selR; for (let r = r0; r <= r1; r++) { for (let c = c0; c <= c1; c++) setCell(r, c, code); refreshRow(r); } paintSel(); }
+  function schedule() { sync.className = 'syncst busy'; sync.textContent = 'Enregistrement…'; clearTimeout(flushT); flushT = setTimeout(flush, 500); }
+  async function flush() {
+    if (!pending.size) return; const items = [...pending.values()]; pending.clear(); busy++;
+    const ups = items.filter((x) => !x.del).map((x) => x.row), dels = items.filter((x) => x.del);
+    try {
+      if (ups.length) await api.upsert('pointages', ups);
+      for (const d of dels) await api.del('pointages', { agent_id: d.agent_id, jour: d.jour });
+      busy--; if (!busy && !pending.size) { sync.className = 'syncst okk'; sync.textContent = 'Enregistré'; }
+    } catch (e) {
+      busy--; sync.className = 'syncst'; sync.textContent = 'Non enregistré';
+      toast('Enregistrement impossible : ' + errMsg(e), 'bad');
+      for (const x of items) { const m = pm.get(x.agent_id || x.row.agent_id); const d = x.jour || x.row.jour; if (x.old) m.set(d, x.old); else m.delete(d); }
+      draw();
+    }
+  }
+
+  /* ---------- détail d'une journée ---------- */
+  function detail(r, c, td) {
+    const a = rows[r], d = days[c]; if (!a) return; const p = pm.get(a.id)?.get(d) || {};
+    const codeS = sel([['', '— vide —'], ...S.codeList.map((x) => [x.code, `${x.code} — ${x.libelle}`])], p.code || '');
+    const mf = modeleResolver(S.modeles)(a);
+    const deb = inp({ type: 'time', value: p.debut ? String(p.debut).slice(0, 5) : '' }), fin = inp({ type: 'time', value: p.fin ? String(p.fin).slice(0, 5) : '' });
+    const pau = inp({ type: 'number', step: '0.25', min: 0, max: 6, value: p.pause ?? '' }), hrs = inp({ type: 'number', step: '0.25', min: 0, max: 24, value: p.heures ?? '' });
+    const note = inp({ value: p.note || '', placeholder: 'Ex. : remplacement, heures validées par…' });
+    const info = h('div', { class: 'callout info', style: 'grid-column:1/-1' });
+    const upd = () => { const cd = S.codes[codeS.value]; const m = cd?.poste ? mf(cd.poste) : null;
+      const x = dayHours({ code: codeS.value, debut: deb.value || null, fin: fin.value || null, pause: pau.value === '' ? null : pau.value, heures: hrs.value === '' ? null : hrs.value }, cd, m, S.params);
+      info.textContent = cd ? (cd.travail ? `Horaire prévu : ${m ? m.debut.slice(0, 5) + ' → ' + m.fin.slice(0, 5) + ', pause ' + m.pause + ' h' : (cd.heures_defaut ?? 8) + ' h forfaitaires'} · Heures retenues : ${hh(x.total) || 0} h (dont ${hh(x.nuit) || 0} h de nuit)${S.feries.has(d) ? ' · jour férié : toutes ces heures sont des heures sup.' : ''}` : `${cd.libelle} : pas d'heures travaillées.`) : 'Aucun code.'; };
+    [codeS, deb, fin, pau, hrs].forEach((x) => x.addEventListener('input', upd)); upd();
+    modal({ title: `${a.nom_complet} — ${frLong(d)}`, body: h('div', { class: 'grid-form' }, field('Code', codeS, 'wide'), field('Début (si différent)', deb), field('Fin (si différent)', fin), field('Pause (h)', pau), field('Heures forcées', hrs), field('Note', note, 'wide'), info),
+      actions: [{ label: 'Annuler' }, { label: 'Enregistrer', cls: 'pri', run: () => {
+        const v = (x) => (x.value === '' ? null : x.value);
+        setCell(r, c, codeS.value || null, codeS.value ? { debut: v(deb), fin: v(fin), pause: v(pau), heures: v(hrs), note: note.value.trim() || null } : null); refreshRow(r); paintSel(); setTimeout(() => wrap.focus(), 0); } }] });
+  }
+
+  /* ---------- cycle de rotation ---------- */
+  function cycleDlg() {
+    if (!selR) { toast('Sélectionnez d\'abord des cellules (glisser, ou Maj + clic).'); return; }
+    const pat = inp({ value: (() => { try { return localStorage.getItem('sirh-cycle'); } catch (e) { return null; } })() || 'D×4, N×4, OFF×8', placeholder: 'D×4, N×4, OFF×8' });
+    modal({ title: 'Appliquer un cycle de rotation', body: h('div', { class: 'grid-form' },
+      field('Cycle (codes séparés par des virgules, × pour répéter)', pat, 'wide'),
+      h('p', { class: 'wide', style: 'margin:0;color:var(--mute);font-size:12.5px' }, `Le cycle démarre au ${fr(days[selR.c0])} et s'applique aux ${selR.r1 - selR.r0 + 1} agent(s) et ${selR.c1 - selR.c0 + 1} jour(s) sélectionnés. Exemples : « D×7, OFF×7 » · « D×8, OFF×8 » · « D×4, N×4, OFF×8 ».`)),
+      actions: [{ label: 'Annuler' }, { label: 'Appliquer', cls: 'pri', run: () => {
+        const seq = []; for (const t of pat.value.split(/[,;]+/)) { const m = t.trim().toUpperCase().match(/^([A-Z]+)\s*(?:[×X*]\s*(\d+))?$/); if (!m) continue; if (!S.codes[m[1]]) { toast(`Code inconnu : ${m[1]}`, 'bad'); return false; } for (let i = 0; i < (+m[2] || 1); i++) seq.push(m[1]); }
+        if (!seq.length) { toast('Cycle vide.', 'bad'); return false; } try { localStorage.setItem('sirh-cycle', pat.value); } catch (e) {}
+        for (let r = selR.r0; r <= selR.r1; r++) { for (let c = selR.c0; c <= selR.c1; c++) setCell(r, c, seq[(c - selR.c0) % seq.length]); refreshRow(r); } paintSel(); } }] });
+  }
+
+  async function toggleLock(locked) {
+    const dep = S.departements.find((d) => d.id === st.dep);
+    if (locked) { if (!(await confirmDlg('Déverrouiller la période', `Le pointage de ${dep?.nom} pour la période du ${periodLabel(period)} redeviendra modifiable. L'opération est tracée dans le journal.`, 'Déverrouiller'))) return;
+      await api.update('periodes', { id: locked.id }, { statut: 'ouverte', valide_le: null, valide_par: null }); }
+    else { if (!(await confirmDlg('Valider la période', `Après signature de la feuille par le manager : le pointage de ${dep?.nom} du ${periodLabel(period)} ne sera plus modifiable sans déverrouillage.`, 'Valider', 'pri'))) return;
+      await flush();
+      const ex = S.periodes.find((p) => String(p.debut).slice(0, 10) === iso(period.debut) && p.departement_id === st.dep);
+      const v = { statut: 'validee', valide_le: new Date().toISOString(), valide_par: S.user?.email };
+      if (ex) await api.update('periodes', { id: ex.id }, v); else await api.insert('periodes', [{ debut: iso(period.debut), fin: iso(period.fin), departement_id: st.dep, ...v }]); }
+    S.periodes = await api.list('periodes'); emit(); draw(); toast(locked ? 'Période déverrouillée.' : 'Période validée et verrouillée.');
+  }
+  function exportDlg() {
+    const scope = sel([['cur', 'Département affiché'], ['all', 'Tous les départements (un onglet chacun)']], 'cur');
+    modal({ title: 'Exporter la feuille de pointage', body: h('div', { class: 'grid-form' }, field('Contenu', scope, 'wide'),
+      h('p', { class: 'wide', style: 'margin:0;color:var(--mute);font-size:12.5px' }, `Période du ${periodLabel(period)}. Fichier Excel prêt à imprimer en paysage, avec zones de signature RH, superviseur et manager.`)),
+      actions: [{ label: 'Annuler' }, { label: 'Télécharger', cls: 'pri', run: async () => { await flush(); await exportPointage(period, scope.value === 'all' ? S.departements.map((d) => d.id) : [st.dep]); } }] });
+  }
+
+  await load();
+  return () => { document.removeEventListener('mouseup', up); flush(); };
+}

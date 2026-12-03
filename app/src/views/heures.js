@@ -1,0 +1,68 @@
+// Heures supplémentaires : calcul automatique à partir du pointage et du calendrier.
+import { S, loadPointages, ctxFor } from '../store.js';
+import { h, icon, table, hh, fr, frLong, drawer, modal, field, sel, norm, errMsg } from '../ui.js';
+import { addDays, periodOf, periodLabel, periodOvertime, iso } from '../calc.js';
+import { exportHeuresSup } from '../xl.js';
+
+const st = { dep: 'all', q: '', only: true };
+
+export async function render(root) {
+  let period = S.period, pm = new Map();
+  const plabel = h('b', { style: 'font-size:14px;min-width:230px;text-align:center' });
+  const depS = sel([['all', 'Tous les départements'], ...S.departements.map((d) => [String(d.id), d.nom])], String(st.dep));
+  const q = h('input', { class: 'inp', placeholder: 'Filtrer…', style: 'width:180px', value: st.q });
+  const only = h('input', { type: 'checkbox', checked: st.only });
+  const kpis = h('div', { class: 'kpis' }), body = h('div');
+  root.replaceChildren(
+    h('div', { class: 'toolbar' }, h('button', { class: 'btn ghost', onclick: () => go(-1) }, icon('chevl')), plabel, h('button', { class: 'btn ghost', onclick: () => go(1) }, icon('chevr')),
+      depS, q, h('label', { style: 'display:flex;gap:6px;align-items:center;color:var(--mute)' }, only, 'Seulement les agents avec heures sup.'), h('span', { class: 'sp' }),
+      h('button', { class: 'btn pri', onclick: exportDlg }, icon('download'), 'Exporter (signature + paie)')),
+    h('div', { class: 'callout info' }, 'Calcul automatique : au-delà de 40 h par semaine (lundi → dimanche), 15 % pour les 6 premières heures de jour, puis 50 %, puis 75 % (nuit ou dimanche), puis 100 % (nuit du dimanche). Les heures d\'un jour férié sont toujours des heures sup. (75 % jour, 100 % nuit). Les semaines sont rattachées à la période de leur dimanche.'),
+    kpis, body);
+  depS.onchange = () => { st.dep = depS.value; draw(); }; q.oninput = () => { st.q = q.value; draw(); }; only.onchange = () => { st.only = only.checked; draw(); };
+  function go(n) { period = periodOf(n > 0 ? addDays(period.fin, 1) : addDays(period.debut, -1), Number(S.params.periode_jour_debut || 16)); load(); }
+  async function load() {
+    S.period = period; plabel.textContent = periodLabel(period); body.replaceChildren(h('div', { class: 'empty' }, 'Calcul en cours…'));
+    try { pm = await loadPointages(addDays(period.debut, -6), period.fin); } catch (e) { body.replaceChildren(h('div', { class: 'empty' }, h('b', {}, 'Erreur'), errMsg(e))); return; }
+    draw();
+  }
+  function draw() {
+    const qq = norm(st.q);
+    const ag = S.agents.filter((a) => (st.dep === 'all' || String(a.departement_id) === st.dep) && (pm.has(a.id)) && (!qq || a._search.includes(qq)));
+    const rows = ag.map((a) => { const r = periodOvertime(a, pm.get(a.id), period, ctxFor(a)); return { a, ...r, id: a.id, nom: a.nom_complet, mat: a.matricule, dep: a._dep, eq: a._eq }; })
+      .filter((r) => !st.only || r.hsup > 0);
+    const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
+    const weeks = rows[0]?.weeks || [];
+    kpis.replaceChildren(
+      kpi('Total heures sup.', hh(sum('hsup')), `${rows.filter((r) => r.hsup > 0).length} agent(s) concerné(s)`),
+      kpi('à 15 %', hh(sum('h15'))), kpi('à 50 %', hh(sum('h50'))), kpi('à 75 %', hh(sum('h75'))), kpi('à 100 %', hh(sum('h100'))));
+    const cols = [{ k: 'mat', l: 'Mat.', cls: 'd' }, { k: 'nom', l: 'Agent', f: (r) => h('b', { style: 'font-weight:550' }, r.nom) }, { k: 'dep', l: 'Département' }, { k: 'eq', l: 'Équipe' },
+      ...weeks.map((w, i) => ({ k: 'w' + i, l: `${fr(w.lundi).slice(0, 5)}–${fr(w.dimanche).slice(0, 5)}`, cls: 'n', v: (r) => r.weeks[i].hsup, f: (r) => { const x = r.weeks[i]; return x.hsup ? h('span', { title: `${hh(x.heures)} h travaillées` }, hh(x.hsup)) : h('span', { style: 'color:var(--faint)' }, x.heures ? '0' : '—'); } })),
+      { k: 'h15', l: '15 %', cls: 'n', f: (r) => hh(r.h15) }, { k: 'h50', l: '50 %', cls: 'n', f: (r) => hh(r.h50) }, { k: 'h75', l: '75 %', cls: 'n', f: (r) => hh(r.h75) }, { k: 'h100', l: '100 %', cls: 'n', f: (r) => hh(r.h100) },
+      { k: 'hsup', l: 'Total H.S.', cls: 'n', f: (r) => h('b', {}, hh(r.hsup)) }];
+    body.replaceChildren(table(cols, rows, { onRow: (r) => detail(r), sort: { k: 'hsup', d: -1 }, empty: 'Aucune heure supplémentaire pour ces critères.',
+      foot: (rs) => h('tr', {}, h('td', { colspan: 4 }, `Total (${rs.length})`), ...weeks.map((_, i) => h('td', { class: 'n' }, hh(rs.reduce((s, r) => s + r.weeks[i].hsup, 0)))),
+        ...['h15', 'h50', 'h75', 'h100', 'hsup'].map((k) => h('td', { class: 'n' }, hh(rs.reduce((s, r) => s + r[k], 0))))) }));
+  }
+  function kpi(l, v, s) { return h('div', { class: 'kpi' }, h('div', { class: 'l' }, l), h('div', { class: 'v' }, v || '0'), s ? h('div', { class: 's' }, s) : null); }
+  function detail(r) {
+    drawer((d, close) => {
+      d.append(h('div', { class: 'drawer-h' }, h('div', { style: 'flex:1' }, h('h2', {}, r.nom), h('div', { class: 'sub' }, `${r.mat || ''} · ${r.dep} ${r.eq ? '· ' + r.eq : ''} · ${periodLabel(period)}`)), h('button', { class: 'iconbtn', onclick: close }, icon('x'))));
+      const b = h('div', { class: 'drawer-b' });
+      for (const w of r.weeks) {
+        b.append(h('h4', { style: 'margin:14px 0 6px;font-size:13px' }, `Semaine du ${fr(w.lundi)} au ${fr(w.dimanche)}`, h('span', { style: 'font-weight:400;color:var(--mute)' }, ` — ${hh(w.heures)} h travaillées, ${hh(w.hsup)} h sup.`)));
+        b.append(table([{ k: 'j', l: 'Jour', f: (x) => h('span', {}, frLong(x.date).replace(/ \d{4}$/, ''), x.ferie ? h('span', { class: 'tag bad', style: 'margin-left:6px' }, 'férié') : '') },
+          { k: 'code', l: 'Code' }, { k: 'total', l: 'Heures', cls: 'n', f: (x) => hh(x.total) }, { k: 'jour', l: 'dont jour', cls: 'n', f: (x) => hh(x.jour) }, { k: 'nuit', l: 'dont nuit', cls: 'n', f: (x) => hh(x.nuit) }], w.detail, {}));
+        b.append(h('div', { style: 'display:flex;gap:14px;font-size:12.5px;margin-top:6px;color:var(--ink-2)' }, ...[['15 %', w.h15], ['50 %', w.h50], ['75 %', w.h75], ['100 %', w.h100]].map(([l, v]) => h('span', {}, l + ' : ', h('b', {}, hh(v) || '0')))));
+      }
+      d.append(b);
+    });
+  }
+  function exportDlg() {
+    const scope = sel([['cur', st.dep === 'all' ? 'Tous les départements' : 'Département affiché'], ['all', 'Tous les départements (un onglet chacun)']], 'all');
+    modal({ title: 'Exporter les heures supplémentaires', body: h('div', { class: 'grid-form' }, field('Contenu', scope, 'wide'),
+      h('p', { class: 'wide', style: 'margin:0;color:var(--mute);font-size:12.5px' }, 'Un onglet par département (semaines, taux 15 / 50 / 75 / 100 %, zones de signature) et un onglet « Synthèse » pour la paie.')),
+      actions: [{ label: 'Annuler' }, { label: 'Télécharger', cls: 'pri', run: () => exportHeuresSup(period, scope.value === 'cur' && st.dep !== 'all' ? [Number(st.dep) || st.dep] : S.departements.map((d) => d.id)) }] });
+  }
+  await load();
+}
