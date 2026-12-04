@@ -133,7 +133,7 @@ function findAgent(nom, pre, mat) {
 }
 
 export function parsePointage(wb, det, period) {
-  const res = { lignes: [], inconnus: [], codesInconnus: new Map(), groupes: new Map(), horaires: new Map() };
+  const res = { lignes: [], inconnus: [], doublons: [], codesInconnus: new Map(), groupes: new Map(), horaires: new Map() };
   const valid = new Set(Object.keys(S.codes));
   for (const n of det.point) {
     const rows = rowsOf(wb.Sheets[n]); const H = headerInfo(rows); if (!H) continue;
@@ -145,6 +145,7 @@ export function parsePointage(wb, det, period) {
       if (!a) { res.inconnus.push(`${nom} ${pre || ''}${mat ? ' (' + mat + ')' : ''} — ${n}`); continue; }
       const codes = [];
       for (const [j, jour] of cols) { const v = txt(r[j]); if (!v) continue; const c = v.toUpperCase(); if (!valid.has(c)) { res.codesInconnus.set(c, (res.codesInconnus.get(c) || 0) + 1); continue; } codes.push([jour, c]); }
+      if (res.lignes.some((l) => l.agent.id === a.id)) res.doublons.push(`${a.nom_complet}${a.matricule ? ' (' + a.matricule + ')' : ''} — ${n}`);
       res.lignes.push({ agent: a, grp, codes, feuille: n });
       if (grp) res.groupes.set(a.id, grp);
     }
@@ -205,7 +206,9 @@ export async function commitPointage(parsed, { equipes = true } = {}) {
       rows.push(r);
     }
   }
-  for (let i = 0; i < rows.length; i += 1000) { await api.upsert('pointages', rows.slice(i, i + 1000)); lignes += Math.min(1000, rows.length - i); }
+  // un même agent peut figurer deux fois dans le fichier (deux sections, deux onglets) : on ne garde qu'une ligne par agent et par jour
+  const uniq = [...new Map(rows.map((r) => [r.agent_id + '|' + r.jour, r])).values()];
+  for (let i = 0; i < uniq.length; i += 1000) { await api.upsert('pointages', uniq.slice(i, i + 1000)); lignes += Math.min(1000, uniq.length - i); }
   await loadAll();
   return { lignes, creesEq, majEq, verrou, modeles };
 }
