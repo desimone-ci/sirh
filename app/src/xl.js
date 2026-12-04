@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 import { api } from './api.js';
 import { S, loadAll, loadPointages, ctxFor, isLocked } from './store.js';
-import { pd, iso, addDays, periodOf, periodLabel, weeksOfPeriod, periodOvertime, modeleResolver } from './calc.js';
+import { pd, iso, addDays, periodOf, periodLabel, weeksOfPeriod, periodOvertime, modeleResolver, droitHS } from './calc.js';
 import { norm, fr } from './ui.js';
 
 /* ======================= utilitaires ======================= */
@@ -133,7 +133,7 @@ function findAgent(nom, pre, mat) {
 }
 
 export function parsePointage(wb, det, period) {
-  const res = { lignes: [], inconnus: [], doublons: [], codesInconnus: new Map(), groupes: new Map(), horaires: new Map() };
+  const res = { lignes: [], inconnus: [], doublons: [], codesInconnus: new Map(), groupes: new Map(), horaires: new Map(), dansHS: new Set(), aOngletHS: det.hs.length > 0 };
   const valid = new Set(Object.keys(S.codes));
   for (const n of det.point) {
     const rows = rowsOf(wb.Sheets[n]); const H = headerInfo(rows); if (!H) continue;
@@ -156,7 +156,7 @@ export function parsePointage(wb, det, period) {
     const lab = rows.map((r) => String((r || []).find((c) => /^(START HOUR|END HOUR|OVERTIME)$/i.test(String(c || '').trim())) || '').toUpperCase().trim());
     for (let i = H.hi + 1; i < rows.length - 3; i++) {
       if (lab[i] !== 'START HOUR' || lab[i + 3] !== 'OVERTIME') continue;
-      const o = rows[i + 3]; const a = findAgent(txt(o[H.nom]), txt(o[H.pre]), txt(o[H.mat])); if (!a) continue;
+      const o = rows[i + 3]; const a = findAgent(txt(o[H.nom]), txt(o[H.pre]), txt(o[H.mat])); if (!a) continue; res.dansHS.add(a.id);
       for (const [j, jour] of cols) { const s = hhmm(rows[i][j]), e = hhmm(rows[i + 1][j]); const ot = o[j];
         if (s && e && s !== e) res.horaires.set(a.id + '|' + jour, { debut: s, fin: e, ot: typeof ot === 'number' ? ot : null }); }
     }
@@ -190,6 +190,9 @@ export async function commitPointage(parsed, { equipes = true } = {}) {
     }
     S.modeles = await api.list('modeles_poste');
   }
+  // 1 bis. droit aux heures sup. : un agent absent de l'onglet d'heures du fichier n'a pas d'heures sup.
+  let droits = 0;
+  if (parsed.aOngletHS) for (const l of parsed.lignes) { const v = parsed.dansHS.has(l.agent.id); if (l.agent.droit_hs !== v) { await api.update('agents', { id: l.agent.id }, { droit_hs: v }); l.agent.droit_hs = v; droits++; } }
   // 2. pointages
   const resolve = modeleResolver(S.modeles); const rows = [];
   for (const l of parsed.lignes) {
@@ -210,7 +213,7 @@ export async function commitPointage(parsed, { equipes = true } = {}) {
   const uniq = [...new Map(rows.map((r) => [r.agent_id + '|' + r.jour, r])).values()];
   for (let i = 0; i < uniq.length; i += 1000) { await api.upsert('pointages', uniq.slice(i, i + 1000)); lignes += Math.min(1000, uniq.length - i); }
   await loadAll();
-  return { lignes, creesEq, majEq, verrou, modeles };
+  return { lignes, creesEq, majEq, verrou, modeles, droits };
 }
 
 /* ======================= Exports (ExcelJS, mis en forme pour impression) ======================= */
@@ -286,7 +289,7 @@ export async function exportHeuresSup(period, depIds) {
   const wb = new ExcelJS.Workbook(); const weeks = weeksOfPeriod(period);
   const syn = wb.addWorksheet('Synthèse'); const synRows = [];
   for (const depId of depIds) {
-    const dep = S.departements.find((d) => d.id === depId); const ag = agentsOf(depId); if (!ag.length) continue;
+    const dep = S.departements.find((d) => d.id === depId); const ag = agentsOf(depId).filter((a) => droitHS(a)); if (!ag.length) continue;
     const ws = wb.addWorksheet(safeName(dep?.nom || 'Tous'), { views: [{ state: 'frozen', xSplit: 3, ySplit: 6 }] });
     const nc = 3 + weeks.length * 5 + 6;
     await header(wb, ws, `Heures supplémentaires — ${dep?.nom || ''}`, `Période du ${periodLabel(period)} · décret n° 96-203 art. 24 · semaines du lundi au dimanche`, nc);

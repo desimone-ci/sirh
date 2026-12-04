@@ -85,7 +85,8 @@ export async function render(root) {
     const pmap = pm.get(a.id) || new Map(); let D = 0, N = 0, O = 0, X = 0;
     for (const d of days) { const p = pmap.get(d); if (!p) continue; if (p.code === 'D') D++; else if (p.code === 'N') N++; else if (p.code === 'OFF') O++; else if (!S.codes[p.code]?.travail) X++; }
     const r = periodOvertime(a, pmap, period, ctxFor(a));
-    return `<td class="tot">${D || ''}</td><td class="tot">${N || ''}</td><td class="tot">${O || ''}</td><td class="tot">${X || ''}</td><td class="tot hs" title="15 % : ${hh(r.h15)} · 50 % : ${hh(r.h50)} · 75 % : ${hh(r.h75)} · 100 % : ${hh(r.h100)}">${hh(r.hsup)}</td>`;
+    const hs = r.eligible ? `<td class="tot hs" title="15 % : ${hh(r.h15)} · 50 % : ${hh(r.h50)} · 75 % : ${hh(r.h75)} · 100 % : ${hh(r.h100)}">${hh(r.hsup)}</td>` : '<td class="tot" title="Pas de droit aux heures sup. (cadre ou « Non » dans la fiche)" style="color:var(--faint)">—</td>';
+    return `<td class="tot">${D || ''}</td><td class="tot">${N || ''}</td><td class="tot">${O || ''}</td><td class="tot">${X || ''}</td>${hs}`;
   }
   function refreshRow(ri) {
     const a = rows[ri]; const tr = wrap.querySelector(`tr[data-r="${ri}"]`); if (!tr) return;

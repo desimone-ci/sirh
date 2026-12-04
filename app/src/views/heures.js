@@ -1,7 +1,7 @@
 // Heures supplémentaires : calcul automatique à partir du pointage et du calendrier.
 import { S, loadPointages, ctxFor } from '../store.js';
 import { h, icon, table, hh, fr, frLong, drawer, modal, field, sel, norm, errMsg } from '../ui.js';
-import { addDays, periodOf, periodLabel, periodOvertime, iso } from '../calc.js';
+import { addDays, periodOf, periodLabel, periodOvertime, iso, droitHS } from '../calc.js';
 import { exportHeuresSup } from '../xl.js';
 
 const st = { dep: 'all', q: '', only: true };
@@ -17,7 +17,7 @@ export async function render(root) {
     h('div', { class: 'toolbar' }, h('button', { class: 'btn ghost', onclick: () => go(-1) }, icon('chevl')), plabel, h('button', { class: 'btn ghost', onclick: () => go(1) }, icon('chevr')),
       depS, q, h('label', { style: 'display:flex;gap:6px;align-items:center;color:var(--mute)' }, only, 'Seulement les agents avec heures sup.'), h('span', { class: 'sp' }),
       h('button', { class: 'btn pri', onclick: exportDlg }, icon('download'), 'Exporter (signature + paie)')),
-    h('div', { class: 'callout info' }, 'Calcul automatique : au-delà de 40 h par semaine (lundi → dimanche), 15 % pour les 6 premières heures de jour, puis 50 %, puis 75 % (nuit ou dimanche), puis 100 % (nuit du dimanche). Les heures d\'un jour férié sont toujours des heures sup. (75 % jour, 100 % nuit). Les semaines sont rattachées à la période de leur dimanche.'),
+    h('div', { class: 'callout info' }, 'Calcul automatique : au-delà de 40 h par semaine (lundi → dimanche), 15 % pour les 6 premières heures de jour, puis 50 %, puis 75 % (nuit ou dimanche), puis 100 % (nuit du dimanche). Les heures d\'un jour férié sont toujours des heures sup. (75 % jour, 100 % nuit). Les semaines sont rattachées à la période de leur dimanche. Les agents sans droit aux heures sup. (catégorie CADRE par défaut, ou « Non » dans la fiche) n\'apparaissent pas.'),
     kpis, body);
   depS.onchange = () => { st.dep = depS.value; draw(); }; q.oninput = () => { st.q = q.value; draw(); }; only.onchange = () => { st.only = only.checked; draw(); };
   function go(n) { period = periodOf(n > 0 ? addDays(period.fin, 1) : addDays(period.debut, -1), Number(S.params.periode_jour_debut || 16)); load(); }
@@ -28,13 +28,14 @@ export async function render(root) {
   }
   function draw() {
     const qq = norm(st.q);
-    const ag = S.agents.filter((a) => (st.dep === 'all' || String(a.departement_id) === st.dep) && (pm.has(a.id)) && (!qq || a._search.includes(qq)));
+    const all = S.agents.filter((a) => (st.dep === 'all' || String(a.departement_id) === st.dep) && (pm.has(a.id)) && (!qq || a._search.includes(qq)));
+    const ag = all.filter((a) => droitHS(a)); const exclus = all.length - ag.length;
     const rows = ag.map((a) => { const r = periodOvertime(a, pm.get(a.id), period, ctxFor(a)); return { a, ...r, id: a.id, nom: a.nom_complet, mat: a.matricule, dep: a._dep, eq: a._eq }; })
       .filter((r) => !st.only || r.hsup > 0);
     const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
     const weeks = rows[0]?.weeks || [];
     kpis.replaceChildren(
-      kpi('Total heures sup.', hh(sum('hsup')), `${rows.filter((r) => r.hsup > 0).length} agent(s) concerné(s)`),
+      kpi('Total heures sup.', hh(sum('hsup')), `${rows.filter((r) => r.hsup > 0).length} agent(s) concerné(s)${exclus ? ` · ${exclus} sans droit (cadres…) exclus` : ''}`),
       kpi('à 15 %', hh(sum('h15'))), kpi('à 50 %', hh(sum('h50'))), kpi('à 75 %', hh(sum('h75'))), kpi('à 100 %', hh(sum('h100'))));
     const cols = [{ k: 'mat', l: 'Mat.', cls: 'd' }, { k: 'nom', l: 'Agent', f: (r) => h('b', { style: 'font-weight:550' }, r.nom) }, { k: 'dep', l: 'Département' }, { k: 'eq', l: 'Équipe' },
       ...weeks.map((w, i) => ({ k: 'w' + i, l: `${fr(w.lundi).slice(0, 5)}–${fr(w.dimanche).slice(0, 5)}`, cls: 'n', v: (r) => r.weeks[i].hsup, f: (r) => { const x = r.weeks[i]; return x.hsup ? h('span', { title: `${hh(x.heures)} h travaillées` }, hh(x.hsup)) : h('span', { style: 'color:var(--faint)' }, x.heures ? '0' : '—'); } })),

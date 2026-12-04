@@ -89,6 +89,12 @@ export function weekOvertime(days, ctx) {
   return res;
 }
 
+/** Droit aux heures sup. : choix explicite de la fiche, sinon non pour la catégorie CADRE (non majorés, comme dans vos feuilles d'heures). */
+export function droitHS(agent) {
+  if (agent?.droit_hs === true || agent?.droit_hs === false) return agent.droit_hs;
+  return String(agent?.categorie || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase() !== 'CADRE';
+}
+
 /** Calcul de la période pour un agent. pmap: Map iso→pointage. */
 export function periodOvertime(agent, pmap, period, ctx) {
   const weeks = weeksOfPeriod(period).map((w) => {
@@ -96,8 +102,10 @@ export function periodOvertime(agent, pmap, period, ctx) {
     for (let i = 0; i < 7; i++) { const date = addDays(w.lundi, i); days.push({ date, p: pmap.get(iso(date)) }); }
     return { ...w, ...weekOvertime(days, ctx) };
   });
+  const eligible = droitHS(agent);
+  if (!eligible) for (const w of weeks) { w.h15 = w.h50 = w.h75 = w.h100 = w.hsup = 0; }
   const sum = (k) => r2(weeks.reduce((s, w) => s + w[k], 0));
-  return { weeks, h15: sum('h15'), h50: sum('h50'), h75: sum('h75'), h100: sum('h100'), hsup: sum('hsup'), heures: sum('heures') };
+  return { weeks, eligible, h15: sum('h15'), h50: sum('h50'), h75: sum('h75'), h100: sum('h100'), hsup: sum('hsup'), heures: sum('heures') };
 }
 
 /** Résolution du modèle de poste : équipe > département > défaut. */

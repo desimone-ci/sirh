@@ -11,7 +11,7 @@ const FIELDS = [
   ['sexe', 'Sexe', ['', 'M', 'F']], ['date_naissance', 'Date de naissance', 'date'], ['situation', 'Situation matrimoniale', ['', 'Célibataire', 'Marié(e)', 'Divorcé(e)', 'Veuf(ve)']], ['enfants', "Nombre d'enfants", 'number'],
   ['contacts', 'Contacts'], ['nationalite', 'Nationalité'], ['provenance', 'Provenance'],
   ['POSTE & CONTRAT'], ['fonction', 'Fonction'], ['departement_id', 'Département', 'dep'], ['equipe_id', 'Équipe', 'eq'], ['categorie', 'Catégorie'], ['cat', 'Cat.'], ['grade', 'Grade'],
-  ['type_contrat', 'Type de contrat', ['', 'CDD', 'CDI']], ['debut_contrat', 'Début de contrat (embauche)', 'date'], ['fin_contrat', 'Fin de contrat', 'date'], ['site', 'Site'],
+  ['type_contrat', 'Type de contrat', ['', 'CDD', 'CDI']], ['droit_hs', 'Droit aux heures sup.', 'hs'], ['debut_contrat', 'Début de contrat (embauche)', 'date'], ['fin_contrat', 'Fin de contrat', 'date'], ['site', 'Site'],
   ['RÉMUNÉRATION & AVANTAGES'], ['salaire_net', 'Salaire net (FCFA)', 'number'], ['paiement', 'Paiement', ['', 'Bank', 'Cash']], ['logement_prime', 'Logement / Prime'], ['residence', 'Résidence'], ['restauration', 'Restauration'],
   ['badge', 'Badge accès'], ['visite_embauche', 'Visite médicale d\'embauche'], ['visite_periodique', 'Visite médicale périodique'],
   ['SORTIE'], ['statut', 'Statut', ['Actif', 'Sorti']], ['date_sortie', 'Date de sortie', 'date'], ['motif_sortie', 'Motif', ['', 'Fin de CDD', 'Démission', 'Licenciement', "Rupture période d'essai", 'Transfert inter-sites', 'Décès', 'Autre départ']], ['detail_sortie', 'Détail'], ['remarque', 'Remarque'],
@@ -58,6 +58,7 @@ export function openAgent(id, tab = 'fiche') {
         let c;
         if (t === 'dep') c = sel([['', '—'], ...S.departements.map((x) => [String(x.id), x.nom])], a[k] != null ? String(a[k]) : '');
         else if (t === 'eq') { c = sel([['', '—'], ...S.equipes.filter((e) => !a.departement_id || e.departement_id === a.departement_id).map((x) => [String(x.id), x.nom])], a[k] != null ? String(a[k]) : ''); }
+        else if (t === 'hs') c = sel([['', 'Automatique (non pour les cadres)'], ['true', 'Oui'], ['false', 'Non']], a[k] == null ? '' : String(a[k]));
         else if (Array.isArray(t)) c = sel(t, a[k] ?? '');
         else c = inp({ type: t === 'date' ? 'date' : t === 'number' ? 'number' : 'text', value: a[k] ?? '' });
         ctrls[k] = c; form.append(field(l, c, ['nom_complet', 'detail_sortie', 'remarque'].includes(k) ? 'wide' : ''));
@@ -66,7 +67,7 @@ export function openAgent(id, tab = 'fiche') {
       b.replaceChildren(form);
       const save = h('button', { class: 'btn pri' }, id ? 'Enregistrer les modifications' : 'Créer la fiche');
       save.onclick = async () => {
-        const row = {}; for (const [k, , t] of FIELDS) { if (!ctrls[k]) continue; let v = ctrls[k].value.trim?.() ?? ctrls[k].value; if (v === '') v = null; else if (t === 'number' || t === 'dep' || t === 'eq') v = isNaN(+v) ? v : Number(v); row[k] = v; }
+        const row = {}; for (const [k, , t] of FIELDS) { if (!ctrls[k]) continue; let v = ctrls[k].value.trim?.() ?? ctrls[k].value; if (v === '') v = null; else if (t === 'hs') v = v === 'true'; else if (t === 'number' || t === 'dep' || t === 'eq') v = isNaN(+v) ? v : Number(v); row[k] = v; }
         if (!row.nom_complet) { toast('Le nom est obligatoire.', 'bad'); return; }
         if (row.statut === 'Actif') { row.date_sortie = null; row.motif_sortie = null; }
         save.disabled = true;
