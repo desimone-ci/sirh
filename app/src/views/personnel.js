@@ -1,11 +1,15 @@
 // Personnel : liste, fiche agent complète, création et modification.
 import { api } from '../api.js';
 import { S, loadAll, agentById, loadPointages, ctxFor } from '../store.js';
-import { h, icon, table, tag, fr, nf, hh, drawer, field, sel, inp, toast, norm, initials, errMsg } from '../ui.js';
+import { h, icon, table, tag, fr, nf, hh, drawer, field, sel, inp, toast, norm, initials, errMsg, modal } from '../ui.js';
 import { addDays, iso, periodLabel, periodOvertime } from '../calc.js';
 import { exportList } from '../xl.js';
 
 const st = { statut: 'Actif', dep: '', ct: '', q: '' };
+const chk = new Set(); // agents cochés pour une modification groupée
+// Champs modifiables en groupe (les champs propres à chaque personne — nom, matricule, CNPS… — sont exclus).
+const GROUP = ['fonction', 'departement_id', 'equipe_id', 'categorie', 'cat', 'grade', 'type_contrat', 'droit_hs', 'debut_contrat', 'fin_contrat', 'site',
+  'salaire_net', 'paiement', 'logement_prime', 'residence', 'restauration', 'badge', 'visite_embauche', 'visite_periodique', 'remarque'];
 const FIELDS = [
   ['IDENTITÉ'], ['matricule', 'Matricule'], ['cnps', 'N° CNPS'], ['civilite', 'Civilité', ['', 'Monsieur', 'Madame', 'Mademoiselle']], ['nom_complet', 'Nom et prénoms *'], ['nom', 'Nom'], ['prenoms', 'Prénoms'],
   ['sexe', 'Sexe', ['', 'M', 'F']], ['date_naissance', 'Date de naissance', 'date'], ['situation', 'Situation matrimoniale', ['', 'Célibataire', 'Marié(e)', 'Divorcé(e)', 'Veuf(ve)']], ['enfants', "Nombre d'enfants", 'number'],
@@ -24,12 +28,31 @@ export async function render(root) {
   const stat = sel([['Actif', 'Actifs'], ['Sorti', 'Sortis'], ['', 'Tous']], st.statut);
   const cnt = h('span', { style: 'color:var(--mute);font-size:12.5px' });
   const body = h('div');
+  const bulk = h('div', { class: 'bulkbar', hidden: true });
   root.replaceChildren(h('div', { class: 'toolbar' }, q, dep, ct, stat, cnt, h('span', { class: 'sp' }),
     h('button', { class: 'btn', onclick: () => exportList('Liste du personnel', [['matricule', 'Matricule', 10], ['cnps', 'N° CNPS', 14], ['nom_complet', 'Nom et prénoms', 30], ['sexe', 'Sexe', 5], ['date_naissance', 'Naissance', 11, 'date'], ['contacts', 'Contacts', 15], ['nationalite', 'Nationalité', 12], ['fonction', 'Fonction', 26], ['_dep', 'Département', 15], ['_eq', 'Équipe', 18], ['categorie', 'Catégorie', 14], ['grade', 'Grade', 10], ['type_contrat', 'Contrat', 8], ['debut_contrat', 'Début', 11, 'date'], ['fin_contrat', 'Fin', 11, 'date'], ['salaire_net', 'Salaire net', 11, 'num'], ['statut', 'Statut', 8], ['date_sortie', 'Sortie', 11, 'date'], ['motif_sortie', 'Motif', 16]], rows()) }, icon('download'), 'Exporter'),
-    h('button', { class: 'btn pri', onclick: () => openAgent(null) }, icon('plus'), 'Nouvel agent')), body);
+    h('button', { class: 'btn pri', onclick: () => openAgent(null) }, icon('plus'), 'Nouvel agent')), bulk, body);
   const rows = () => { const qq = norm(st.q); return S.agents.filter((a) => (!st.statut || a.statut === st.statut) && (!st.dep || String(a.departement_id) === st.dep) && (!st.ct || a.type_contrat === st.ct) && (!qq || a._search.includes(qq))); };
-  const draw = () => { const rs = rows(); cnt.textContent = `${rs.length} agent(s) · masse salariale nette ${nf(rs.filter((a) => a.statut !== 'Sorti').reduce((s, a) => s + Number(a.salaire_net || 0), 0))} FCFA`;
+  const drawBulk = () => {
+    for (const id of [...chk]) if (!S.agents.some((a) => a.id === id)) chk.delete(id);
+    bulk.hidden = !chk.size;
+    bulk.replaceChildren(h('b', {}, `${chk.size} agent(s) sélectionné(s)`),
+      h('button', { class: 'btn pri sm', onclick: () => groupEdit([...chk], () => { draw(); }) }, 'Modifier en groupe'),
+      h('button', { class: 'btn sm', onclick: () => exportList('Sélection du personnel', [['matricule', 'Matricule', 10], ['cnps', 'N° CNPS', 14], ['nom_complet', 'Nom et prénoms', 30], ['fonction', 'Fonction', 26], ['_dep', 'Département', 15], ['_eq', 'Équipe', 18], ['categorie', 'Catégorie', 14], ['type_contrat', 'Contrat', 8], ['debut_contrat', 'Début', 11, 'date'], ['fin_contrat', 'Fin', 11, 'date'], ['salaire_net', 'Salaire net', 11, 'num']], S.agents.filter((a) => chk.has(a.id))) }, icon('download'), 'Exporter la sélection'),
+      h('span', { class: 'sp' }),
+      h('button', { class: 'btn ghost sm', onclick: () => { chk.clear(); draw(); } }, 'Tout désélectionner'));
+  };
+  const draw = () => { const rs = rows();
+    const all = h('input', { type: 'checkbox', title: 'Sélectionner tous les agents affichés' });
+    all.checked = rs.length > 0 && rs.every((a) => chk.has(a.id)); all.indeterminate = !all.checked && rs.some((a) => chk.has(a.id));
+    all.onclick = (e) => { e.stopPropagation(); if (all.checked) rs.forEach((a) => chk.add(a.id)); else rs.forEach((a) => chk.delete(a.id)); draw(); };
+    const box = (a) => { const c = h('input', { type: 'checkbox' }); c.checked = chk.has(a.id);
+      c.onclick = (e) => { e.stopPropagation(); if (c.checked) chk.add(a.id); else chk.delete(a.id); c.closest('tr')?.classList.toggle('picked', c.checked);
+        all.checked = rs.every((x) => chk.has(x.id)); all.indeterminate = !all.checked && rs.some((x) => chk.has(x.id)); drawBulk(); };
+      return h('label', { class: 'chkcell' }, c); };
+    drawBulk(); cnt.textContent = `${rs.length} agent(s) · masse salariale nette ${nf(rs.filter((a) => a.statut !== 'Sorti').reduce((s, a) => s + Number(a.salaire_net || 0), 0))} FCFA`;
     body.replaceChildren(table([
+      { k: '_chk', l: all, ns: true, cls: 'chkcol', f: box },
       { k: 'matricule', l: 'Mat.', cls: 'd', v: (a) => Number(a.matricule) || a.matricule }, { k: 'nom_complet', l: 'Agent', f: (a) => h('b', { style: 'font-weight:550' }, a.nom_complet) }, { k: 'fonction', l: 'Fonction' },
       { k: '_dep', l: 'Département' }, { k: '_eq', l: 'Équipe' }, { k: 'type_contrat', l: 'Contrat' }, { k: 'fin_contrat', l: 'Fin', cls: 'd', f: (a) => fr(a.fin_contrat) },
       { k: 'salaire_net', l: 'Salaire net', cls: 'n', v: (a) => Number(a.salaire_net) || null, f: (a) => nf(a.salaire_net) }, { k: 'cnps', l: 'N° CNPS', cls: 'd' },
@@ -113,4 +136,34 @@ export function openAgent(id, tab = 'fiche') {
     }
     if (id) show(tab); else { tab = 'fiche'; fiche(); }
   });
+}
+
+/** Modification groupée : un champ, une valeur, appliqués à tous les agents cochés. */
+export function groupEdit(ids, done) {
+  const defs = FIELDS.filter((f) => GROUP.includes(f[0]));
+  const fieldS = sel(defs.map(([k, l]) => [k, l]), 'fin_contrat');
+  const slot = h('div', { class: 'wide' });
+  let ctl;
+  const build = () => { const [k, l, t] = defs.find((f) => f[0] === fieldS.value);
+    if (t === 'dep') ctl = sel([['', '— vider —'], ...S.departements.map((x) => [String(x.id), x.nom])], '');
+    else if (t === 'eq') ctl = sel([['', '— vider —'], ...S.equipes.map((x) => [String(x.id), `${S.departements.find((d) => d.id === x.departement_id)?.nom || ''} · ${x.nom}`])], '');
+    else if (t === 'hs') ctl = sel([['', 'Automatique (non pour les cadres)'], ['true', 'Oui'], ['false', 'Non']], '');
+    else if (Array.isArray(t)) ctl = sel(t.map((v) => (v === '' ? ['', '— vider —'] : v)), '');
+    else ctl = inp({ type: t === 'date' ? 'date' : t === 'number' ? 'number' : 'text', placeholder: 'Laisser vide pour effacer la valeur' });
+    slot.replaceChildren(field('Nouvelle valeur — ' + l, ctl)); };
+  fieldS.onchange = build; build();
+  const noms = ids.map((id) => agentById(id)?.nom_complet).filter(Boolean);
+  modal({ title: `Modifier ${ids.length} agent(s) en une fois`, body: h('div', { class: 'grid-form' }, field('Champ à modifier', fieldS, 'wide'), slot,
+      h('div', { class: 'callout', style: 'grid-column:1/-1;max-height:120px;overflow:auto;font-size:12.5px' }, noms.join(', '))),
+    actions: [{ label: 'Annuler' }, { label: `Appliquer à ${ids.length} agent(s)`, cls: 'pri', run: async () => {
+      const [k, , t] = defs.find((f) => f[0] === fieldS.value);
+      let v = ctl.value.trim?.() ?? ctl.value; if (v === '') v = null; else if (t === 'hs') v = v === 'true'; else if (t === 'number' || t === 'dep' || t === 'eq') v = isNaN(+v) ? v : Number(v);
+      const patch = { [k]: v };
+      if (k === 'departement_id') patch.equipe_id = null; // l'ancienne équipe n'appartient plus au nouveau département
+      if (k === 'equipe_id' && v != null) { const e = S.equipes.find((x) => x.id === v); if (e) patch.departement_id = e.departement_id; }
+      let ok = 0; const errs = [];
+      for (let i = 0; i < ids.length; i += 10) await Promise.all(ids.slice(i, i + 10).map((id) => api.update('agents', { id }, patch).then(() => ok++).catch((e) => errs.push(errMsg(e)))));
+      await loadAll();
+      toast(`${ok} fiche(s) mise(s) à jour${errs.length ? ` · ${errs.length} erreur(s) : ${errs[0]}` : ''}.`, errs.length ? 'bad' : undefined);
+      done?.(); } }] });
 }

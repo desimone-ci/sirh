@@ -132,7 +132,7 @@ export function table(cols, rows, { onRow, sort, empty = 'Aucune ligne.', group,
     for (const r of lim) {
       if (group) { const g = group(r); if (g !== lastG) { tb.append(h('tr', { class: 'grp' }, h('td', { colspan: cols.length }, g))); lastG = g; } }
       const tr = h('tr', { class: onRow ? 'cl' : '' }, cols.map((c) => { const v = c.f ? c.f(r) : r[c.k]; return h('td', { class: c.cls || '' }, v == null ? '' : v); }));
-      if (onRow) tr.onclick = (e) => { if (!e.target.closest('button,a,input,select')) onRow(r); };
+      if (onRow) tr.onclick = (e) => { if (!e.target.closest('button,a,input,select,label')) onRow(r); };
       tb.append(tr);
     }
     if (!lim.length) tb.append(h('tr', {}, h('td', { colspan: cols.length }, h('div', { class: 'empty' }, empty))));

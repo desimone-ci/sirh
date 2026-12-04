@@ -11,10 +11,12 @@ const st = { dep: null, q: '' };
 
 export async function render(root) {
   let period = S.period, pm = new Map(), days = [], rows = [], cur = null, anchor = null, selR = null;
+  let pick = new Set(), rectOn = true; // pick : cellules ajoutées avec Ctrl + clic (« r|c »)
   const pending = new Map(); let flushT = null, busy = 0;
   if (!st.dep || !S.departements.some((d) => d.id === st.dep)) st.dep = S.departements[0]?.id ?? null;
 
   const sync = h('span', { class: 'syncst okk' }, 'Enregistré');
+  const selInfo = h('span', { class: 'selinfo', hidden: true });
   const plabel = h('b', { style: 'font-size:14px;min-width:230px;text-align:center' });
   const q = h('input', { class: 'inp', placeholder: 'Filtrer les agents…', style: 'width:200px', value: st.q });
   const lockBtn = h('button', { class: 'btn' });
@@ -22,7 +24,7 @@ export async function render(root) {
     h('button', { class: 'btn ghost', title: 'Période précédente', onclick: () => go(-1) }, icon('chevl')), plabel,
     h('button', { class: 'btn ghost', title: 'Période suivante', onclick: () => go(1) }, icon('chevr')),
     h('button', { class: 'btn sm', onclick: () => { period = periodOf(new Date(), Number(S.params.periode_jour_debut || 16)); load(); } }, 'Aujourd\'hui'),
-    h('span', { class: 'sp' }), q, sync,
+    h('span', { class: 'sp' }), selInfo, q, sync,
     h('button', { class: 'btn', onclick: cycleDlg, title: 'Remplir les cellules sélectionnées avec un cycle de rotation' }, icon('wand'), 'Cycle'),
     lockBtn,
     h('button', { class: 'btn', onclick: exportDlg }, icon('print'), 'Exporter pour signature'));
@@ -30,7 +32,7 @@ export async function render(root) {
   const wrap = h('div', { class: 'gridwrap', tabindex: 0 });
   const legend = h('div', { class: 'legend' });
   root.replaceChildren(top, depsBar, wrap, legend);
-  q.oninput = () => { st.q = q.value; draw(); };
+  q.oninput = () => { st.q = q.value; cur = anchor = selR = null; pick.clear(); rectOn = true; draw(); };
 
   function go(n) { const d = n > 0 ? addDays(period.fin, 1) : addDays(period.debut, -1); period = periodOf(d, Number(S.params.periode_jour_debut || 16)); load(); }
 
@@ -50,7 +52,7 @@ export async function render(root) {
 
   function draw() {
     depsBar.replaceChildren(...S.departements.map((d) => { const n = S.agents.filter((a) => a.departement_id === d.id && a.statut !== 'Sorti').length; if (!n) return null;
-      return h('button', { class: d.id === st.dep ? 'on' : '', onclick: () => { st.dep = d.id; cur = anchor = selR = null; draw(); } }, d.nom, h('small', {}, n)); }));
+      return h('button', { class: d.id === st.dep ? 'on' : '', onclick: () => { st.dep = d.id; cur = anchor = selR = null; pick.clear(); rectOn = true; draw(); } }, d.nom, h('small', {}, n)); }));
     const locked = S.periodes.find((p) => p.statut === 'validee' && String(p.debut).slice(0, 10) === iso(period.debut) && (!p.departement_id || p.departement_id === st.dep));
     lockBtn.replaceChildren(icon(locked ? 'unlock' : 'lock'), locked ? 'Déverrouiller' : 'Valider la période');
     lockBtn.onclick = () => toggleLock(locked);
@@ -59,7 +61,7 @@ export async function render(root) {
     const T = iso(new Date());
     let html = '<table class="pg"><thead><tr><th class="sticky agent" style="text-align:left;padding-left:10px">Agent <span style="font-weight:400;color:var(--faint)">(' + rows.length + ')</span></th>';
     for (const d of days) { const dt = new Date(d + 'T00:00:00Z'); const fe = S.feries.get(d); const we = dt.getUTCDay() === 0;
-      html += `<th class="${fe ? 'fe' : we ? 'we' : ''}${d === T ? ' td' : ''}" title="${esc(frLong(d))}${fe ? ' — ' + esc(fe) : ''}">${'DLMMJVS'[dt.getUTCDay()]}<b>${dt.getUTCDate()}</b></th>`; }
+      html += `<th class="day ${fe ? 'fe' : we ? 'we' : ''}${d === T ? ' td' : ''}" data-c="${days.indexOf(d)}" title="${esc(frLong(d))}${fe ? ' — ' + esc(fe) : ''} — cliquer pour sélectionner tous les agents de ce jour (Ctrl + clic pour ajouter)">${'DLMMJVS'[dt.getUTCDay()]}<b>${dt.getUTCDate()}</b></th>`; }
     html += '<th class="tot" title="Postes de jour">D</th><th class="tot" title="Postes de nuit">N</th><th class="tot" title="Repos">OFF</th><th class="tot" title="Absences, congés, maladie…">Abs.</th><th class="tot" title="Heures supplémentaires de la période">H.S.</th></tr></thead><tbody>';
     let lastEq;
     rows.forEach((a, ri) => {
@@ -77,7 +79,7 @@ export async function render(root) {
     wrap.innerHTML = html; paintSel();
     legend.replaceChildren(h('b', { style: 'color:var(--ink-2)' }, 'Saisie rapide :'),
       ...Object.entries(KEYS).map(([k, c]) => h('span', {}, h('kbd', {}, k.toUpperCase()), h('span', { class: 'code', style: spanStyle(S.codes[c]) }, c))),
-      h('span', {}, h('kbd', {}, 'Suppr'), 'effacer'), h('span', {}, h('kbd', {}, 'Entrée'), 'détail / horaires'), h('span', {}, h('kbd', {}, 'Ctrl V'), 'coller depuis Excel'),
+      h('span', {}, h('kbd', {}, 'Suppr'), 'effacer'), h('span', {}, h('kbd', {}, 'Entrée'), 'détail / horaires'), h('span', {}, h('kbd', {}, 'Ctrl V'), 'coller depuis Excel'), h('span', {}, h('kbd', {}, 'Ctrl clic'), 'ajouter des agents à la sélection'), h('span', {}, h('kbd', {}, 'clic date'), 'tout le jour'),
       h('span', { style: 'margin-left:auto' }, h('span', { class: 'dot', style: 'background:var(--warn)' }), 'horaire modifié'));
   }
   function spanStyle(c) { if (!c) return ''; if (c.code === 'D') return 'color:var(--ink-2)'; if (c.code === 'OFF') return 'color:var(--faint)'; return `background:${c.couleur}1f;color:${c.couleur}`; }
@@ -98,13 +100,25 @@ export async function render(root) {
   }
 
   /* ---------- sélection ---------- */
+  /** Toutes les cellules sélectionnées : rectangle (glisser / Maj) + cellules ajoutées avec Ctrl + clic. */
+  function selCells() {
+    const out = new Map();
+    if (rectOn && selR) for (let r = selR.r0; r <= selR.r1; r++) for (let c = selR.c0; c <= selR.c1; c++) out.set(r + '|' + c, [r, c]);
+    for (const k of pick) { const [r, c] = k.split('|').map(Number); if (r < rows.length && c < days.length) out.set(k, [r, c]); }
+    return [...out.values()];
+  }
+  function materialize() { if (rectOn && selR) for (let r = selR.r0; r <= selR.r1; r++) for (let c = selR.c0; c <= selR.c1; c++) pick.add(r + '|' + c); rectOn = false; }
   function paintSel() {
     wrap.querySelectorAll('td.sel,td.cur').forEach((t) => t.classList.remove('sel', 'cur'));
-    if (!cur) return;
+    if (!cur) { selInfo.hidden = true; return; }
     const [r0, r1] = [Math.min(anchor[0], cur[0]), Math.max(anchor[0], cur[0])], [c0, c1] = [Math.min(anchor[1], cur[1]), Math.max(anchor[1], cur[1])];
     selR = { r0, r1, c0, c1 };
-    if (r0 !== r1 || c0 !== c1) for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) wrap.querySelector(`td.c[data-r="${r}"][data-c="${c}"]`)?.classList.add('sel');
+    const cells = selCells();
+    if (cells.length > 1) for (const [r, c] of cells) wrap.querySelector(`td.c[data-r="${r}"][data-c="${c}"]`)?.classList.add('sel');
     const td = wrap.querySelector(`td.c[data-r="${cur[0]}"][data-c="${cur[1]}"]`); td?.classList.add('cur');
+    const nA = new Set(cells.map((x) => x[0])).size, nJ = new Set(cells.map((x) => x[1])).size;
+    selInfo.hidden = cells.length < 2;
+    selInfo.textContent = `${cells.length} cellule(s) · ${nA} agent(s) · ${nJ} jour(s) — tapez un code ou Entrée`;
   }
   function scrollTo() { const td = wrap.querySelector(`td.c[data-r="${cur[0]}"][data-c="${cur[1]}"]`); if (!td) return;
     const w = wrap.getBoundingClientRect(), r = td.getBoundingClientRect(); const left = 250;
@@ -112,22 +126,31 @@ export async function render(root) {
     if (r.top < w.top + 40) wrap.scrollTop -= w.top + 40 - r.top; if (r.bottom > w.bottom) wrap.scrollTop += r.bottom - w.bottom + 6; }
   let dragging = false;
   wrap.addEventListener('mousedown', (e) => { const td = e.target.closest('td.c'); if (!td) { const ag = e.target.closest('td.agent'); if (ag) import('./personnel.js').then((m) => m.openAgent(ag.dataset.a)); return; }
-    const p = [+td.dataset.r, +td.dataset.c]; if (e.shiftKey && cur) cur = p; else { cur = p; anchor = p; } dragging = true; paintSel(); wrap.focus({ preventScroll: true }); });
-  wrap.addEventListener('mouseover', (e) => { if (!dragging) return; const td = e.target.closest('td.c'); if (!td) return; cur = [+td.dataset.r, +td.dataset.c]; paintSel(); });
+    const p = [+td.dataset.r, +td.dataset.c];
+    if ((e.ctrlKey || e.metaKey) && cur) { materialize(); const k = p.join('|'); if (pick.has(k)) pick.delete(k); else pick.add(k); cur = anchor = p; dragging = 'add'; }
+    else if (e.shiftKey && cur) { cur = p; rectOn = true; dragging = true; }
+    else { pick.clear(); rectOn = true; cur = p; anchor = p; dragging = true; }
+    paintSel(); wrap.focus({ preventScroll: true }); e.preventDefault(); });
+  wrap.addEventListener('mouseover', (e) => { if (!dragging) return; const td = e.target.closest('td.c'); if (!td) return; const p = [+td.dataset.r, +td.dataset.c];
+    if (dragging === 'add') { pick.add(p.join('|')); cur = anchor = p; } else cur = p; paintSel(); });
+  wrap.addEventListener('click', (e) => { const th = e.target.closest('th.day'); if (!th || !rows.length) return; const c = +th.dataset.c;
+    if ((e.ctrlKey || e.metaKey) && cur) { materialize(); rows.forEach((_, r) => pick.add(r + '|' + c)); cur = anchor = [0, c]; }
+    else { pick.clear(); rectOn = true; anchor = [0, c]; cur = [rows.length - 1, c]; }
+    paintSel(); wrap.focus({ preventScroll: true }); });
   const up = () => { dragging = false; }; document.addEventListener('mouseup', up);
-  wrap.addEventListener('dblclick', (e) => { const td = e.target.closest('td.c'); if (td) detail(+td.dataset.r, +td.dataset.c, td); });
+  wrap.addEventListener('dblclick', (e) => { const td = e.target.closest('td.c'); if (td) detail(+td.dataset.r, +td.dataset.c, selCells()); });
 
   wrap.addEventListener('keydown', (e) => {
     if (!cur || e.target !== wrap) return;
     const mv = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], Tab: [0, e.shiftKey ? -1 : 1] }[e.key];
     if (mv) { e.preventDefault(); const n = [Math.max(0, Math.min(rows.length - 1, cur[0] + mv[0])), Math.max(0, Math.min(days.length - 1, cur[1] + mv[1]))];
-      if (e.shiftKey && e.key !== 'Tab') cur = n; else { cur = n; anchor = n; } paintSel(); scrollTo(); return; }
-    if (e.key === 'Enter') { e.preventDefault(); const td = wrap.querySelector(`td.c[data-r="${cur[0]}"][data-c="${cur[1]}"]`); detail(cur[0], cur[1], td); return; }
+      if (e.shiftKey && e.key !== 'Tab') { cur = n; rectOn = true; } else { cur = n; anchor = n; pick.clear(); rectOn = true; } paintSel(); scrollTo(); return; }
+    if (e.key === 'Enter') { e.preventDefault(); detail(cur[0], cur[1], selCells()); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); applySel(null); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); copySel(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const code = KEYS[e.key.toLowerCase()];
-    if (code) { e.preventDefault(); applySel(code); if (selR.r0 === selR.r1 && selR.c0 === selR.c1) { cur = [cur[0], Math.min(days.length - 1, cur[1] + 1)]; anchor = cur; paintSel(); scrollTo(); } }
+    if (code) { e.preventDefault(); const one = selCells().length === 1; applySel(code); if (one) { cur = [cur[0], Math.min(days.length - 1, cur[1] + 1)]; anchor = cur; paintSel(); scrollTo(); } }
   });
   wrap.addEventListener('paste', (e) => {
     if (!cur) return; const t = e.clipboardData.getData('text/plain'); if (!t) return; e.preventDefault();
@@ -143,9 +166,9 @@ export async function render(root) {
     try { await navigator.clipboard.writeText(out.join('\n')); toast('Copié.'); } catch (e) {} }
 
   /* ---------- écriture ---------- */
-  function setCell(r, c, code, extra) {
+  function setCell(r, c, code, extra, quiet) {
     const a = rows[r], d = days[c]; if (!a) return false;
-    if (isLocked(d, a.departement_id)) { toast('Période validée : déverrouillez-la pour modifier.', 'bad'); return false; }
+    if (isLocked(d, a.departement_id)) { if (!quiet) toast('Période validée : déverrouillez-la pour modifier.', 'bad'); return false; }
     if (!pm.has(a.id)) pm.set(a.id, new Map());
     const m = pm.get(a.id), old = m.get(d);
     if (!code) { if (!old) return false; m.delete(d); pending.set(a.id + '|' + d, { del: true, agent_id: a.id, jour: d, old }); }
@@ -153,7 +176,10 @@ export async function render(root) {
       m.set(d, row); pending.set(a.id + '|' + d, { row, old }); }
     schedule(); return true;
   }
-  function applySel(code) { const { r0, r1, c0, c1 } = selR; for (let r = r0; r <= r1; r++) { for (let c = c0; c <= c1; c++) setCell(r, c, code); refreshRow(r); } paintSel(); }
+  function applySel(code) { if (!cur) return; const cells = selCells(); let blocked = 0; for (const [r, c] of cells) if (!setCell(r, c, code, null, true) && isLocked(days[c], rows[r]?.departement_id)) blocked++;
+    for (const r of new Set(cells.map((x) => x[0]))) refreshRow(r); paintSel();
+    if (blocked) toast(`${blocked} cellule(s) d'une période validée non modifiée(s) : déverrouillez-la pour modifier.`, 'bad');
+    else if (cells.length > 1) toast(`${code || 'Effacé'} : ${cells.length} cellule(s) mise(s) à jour.`); }
   function schedule() { sync.className = 'syncst busy'; sync.textContent = 'Enregistrement…'; clearTimeout(flushT); flushT = setTimeout(flush, 500); }
   async function flush() {
     if (!pending.size) return; const items = [...pending.values()]; pending.clear(); busy++;
@@ -171,7 +197,9 @@ export async function render(root) {
   }
 
   /* ---------- détail d'une journée ---------- */
-  function detail(r, c, td) {
+  function detail(r, c, cells) {
+    cells = cells && cells.length > 1 && cells.some(([r2, c2]) => r2 === r && c2 === c) ? cells : [[r, c]];
+    const multi = cells.length > 1;
     const a = rows[r], d = days[c]; if (!a) return; const p = pm.get(a.id)?.get(d) || {};
     const codeS = sel([['', '— vide —'], ...S.codeList.map((x) => [x.code, `${x.code} — ${x.libelle}`])], p.code || '');
     const mf = modeleResolver(S.modeles)(a);
@@ -183,23 +211,30 @@ export async function render(root) {
       const x = dayHours({ code: codeS.value, debut: deb.value || null, fin: fin.value || null, pause: pau.value === '' ? null : pau.value, heures: hrs.value === '' ? null : hrs.value }, cd, m, S.params);
       info.textContent = cd ? (cd.travail ? `Horaire prévu : ${m ? m.debut.slice(0, 5) + ' → ' + m.fin.slice(0, 5) + ', pause ' + m.pause + ' h' : (cd.heures_defaut ?? 8) + ' h forfaitaires'} · Heures retenues : ${hh(x.total) || 0} h (dont ${hh(x.nuit) || 0} h de nuit)${S.feries.has(d) ? ' · jour férié : toutes ces heures sont des heures sup.' : ''}` : `${cd.libelle} : pas d'heures travaillées.`) : 'Aucun code.'; };
     [codeS, deb, fin, pau, hrs].forEach((x) => x.addEventListener('input', upd)); upd();
-    modal({ title: `${a.nom_complet} — ${frLong(d)}`, body: h('div', { class: 'grid-form' }, field('Code', codeS, 'wide'), field('Début (si différent)', deb), field('Fin (si différent)', fin), field('Pause (h)', pau), field('Heures forcées', hrs), field('Note', note, 'wide'), info),
+    const nA = new Set(cells.map((x) => x[0])).size, jours = [...new Set(cells.map((x) => x[1]))].sort((x, y) => x - y);
+    const title = multi ? `${nA} agent(s) — ${jours.length === 1 ? frLong(days[jours[0]]) : jours.length + ' jours (' + fr(days[jours[0]]) + ' → ' + fr(days[jours[jours.length - 1]]) + ')'}` : `${a.nom_complet} — ${frLong(d)}`;
+    const qui = multi ? h('div', { class: 'callout', style: 'grid-column:1/-1;max-height:110px;overflow:auto;font-size:12.5px' }, 'Saisie groupée pour : ' + [...new Set(cells.map((x) => rows[x[0]].nom_complet))].join(', ')) : null;
+    modal({ title, body: h('div', { class: 'grid-form' }, qui, field('Code', codeS, 'wide'), field('Début (si différent)', deb), field('Fin (si différent)', fin), field('Pause (h)', pau), field('Heures forcées', hrs), field('Note', note, 'wide'), info),
       actions: [{ label: 'Annuler' }, { label: 'Enregistrer', cls: 'pri', run: () => {
         const v = (x) => (x.value === '' ? null : x.value);
-        setCell(r, c, codeS.value || null, codeS.value ? { debut: v(deb), fin: v(fin), pause: v(pau), heures: v(hrs), note: note.value.trim() || null } : null); refreshRow(r); paintSel(); setTimeout(() => wrap.focus(), 0); } }] });
+        const ex = codeS.value ? { debut: v(deb), fin: v(fin), pause: v(pau), heures: v(hrs), note: note.value.trim() || null } : null;
+        let n = 0, blocked = 0; for (const [r2, c2] of cells) { if (setCell(r2, c2, codeS.value || null, ex, multi)) n++; else if (isLocked(days[c2], rows[r2]?.departement_id)) blocked++; }
+        for (const r2 of new Set(cells.map((x) => x[0]))) refreshRow(r2); paintSel(); setTimeout(() => wrap.focus(), 0);
+        if (multi) toast(`${n} cellule(s) enregistrée(s)${blocked ? ` · ${blocked} en période validée ignorée(s)` : ''}.`, blocked ? 'bad' : undefined); } }] });
   }
 
   /* ---------- cycle de rotation ---------- */
   function cycleDlg() {
-    if (!selR) { toast('Sélectionnez d\'abord des cellules (glisser, ou Maj + clic).'); return; }
+    if (!cur) { toast('Sélectionnez d\'abord des cellules (glisser, Maj + clic ou Ctrl + clic).'); return; }
+    const cells = selCells(); const c0 = Math.min(...cells.map((x) => x[1])), nA = new Set(cells.map((x) => x[0])).size, nJ = new Set(cells.map((x) => x[1])).size;
     const pat = inp({ value: (() => { try { return localStorage.getItem('sirh-cycle'); } catch (e) { return null; } })() || 'D×4, N×4, OFF×8', placeholder: 'D×4, N×4, OFF×8' });
     modal({ title: 'Appliquer un cycle de rotation', body: h('div', { class: 'grid-form' },
       field('Cycle (codes séparés par des virgules, × pour répéter)', pat, 'wide'),
-      h('p', { class: 'wide', style: 'margin:0;color:var(--mute);font-size:12.5px' }, `Le cycle démarre au ${fr(days[selR.c0])} et s'applique aux ${selR.r1 - selR.r0 + 1} agent(s) et ${selR.c1 - selR.c0 + 1} jour(s) sélectionnés. Exemples : « D×7, OFF×7 » · « D×8, OFF×8 » · « D×4, N×4, OFF×8 ».`)),
+      h('p', { class: 'wide', style: 'margin:0;color:var(--mute);font-size:12.5px' }, `Le cycle démarre au ${fr(days[c0])} et s'applique aux ${nA} agent(s) et ${nJ} jour(s) sélectionnés. Exemples : « D×7, OFF×7 » · « D×8, OFF×8 » · « D×4, N×4, OFF×8 ».`)),
       actions: [{ label: 'Annuler' }, { label: 'Appliquer', cls: 'pri', run: () => {
         const seq = []; for (const t of pat.value.split(/[,;]+/)) { const m = t.trim().toUpperCase().match(/^([A-Z]+)\s*(?:[×X*]\s*(\d+))?$/); if (!m) continue; if (!S.codes[m[1]]) { toast(`Code inconnu : ${m[1]}`, 'bad'); return false; } for (let i = 0; i < (+m[2] || 1); i++) seq.push(m[1]); }
         if (!seq.length) { toast('Cycle vide.', 'bad'); return false; } try { localStorage.setItem('sirh-cycle', pat.value); } catch (e) {}
-        for (let r = selR.r0; r <= selR.r1; r++) { for (let c = selR.c0; c <= selR.c1; c++) setCell(r, c, seq[(c - selR.c0) % seq.length]); refreshRow(r); } paintSel(); } }] });
+        for (const [r, c] of cells) setCell(r, c, seq[(c - c0) % seq.length], null, true); for (const r of new Set(cells.map((x) => x[0]))) refreshRow(r); paintSel(); } }] });
   }
 
   async function toggleLock(locked) {
