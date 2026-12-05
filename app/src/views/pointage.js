@@ -23,6 +23,7 @@ export async function render(root) {
   const top = h('div', { class: 'pg-top' },
     h('button', { class: 'btn ghost', title: 'Période précédente', onclick: () => go(-1) }, icon('chevl')), plabel,
     h('button', { class: 'btn ghost', title: 'Période suivante', onclick: () => go(1) }, icon('chevr')),
+    h('button', { class: 'btn ghost sm', title: 'Revenir à la période en cours', onclick: () => { period = periodOf(new Date(), Number(S.params.periode_jour_debut || 16)); load(); } }, 'Période en cours'),
     h('button', { class: 'btn sm', onclick: () => { period = periodOf(new Date(), Number(S.params.periode_jour_debut || 16)); load(); } }, 'Aujourd\'hui'),
     h('span', { class: 'sp' }), selInfo, q, sync,
     h('button', { class: 'btn', onclick: () => { if (!cur) { toast('Sélectionnez d\'abord une ou plusieurs cases (clic, Ctrl + clic, ou clic sur une date).'); return; } detail(cur[0], cur[1], selCells()); }, title: 'Modifier l\'heure de début ou de fin des cases sélectionnées (ou Entrée / double-clic)' }, icon('clock'), 'Horaires'),
@@ -52,6 +53,13 @@ export async function render(root) {
   }
 
   function draw() {
+    // garde-fou : période sans aucun pointage (souvent une flèche cliquée par erreur)
+    { const enCours = periodOf(new Date(), Number(S.params.periode_jour_debut || 16)); const vide = ![...pm.values()].some((m) => [...m.keys()].some((d) => d >= iso(period.debut) && d <= iso(period.fin)));
+      let ban = root.querySelector('.pg-vide'); if (ban) ban.remove();
+      if (vide && iso(enCours.debut) !== iso(period.debut)) { ban = h('div', { class: 'callout pg-vide', style: 'margin:0 0 10px;display:flex;align-items:center;gap:10px' },
+          h('span', {}, `Aucun pointage pour la période du ${periodLabel(period)}. Vos pointages sont dans la période en cours (${periodLabel(enCours)}).`),
+          h('button', { class: 'btn pri sm', onclick: () => { period = enCours; load(); } }, 'Revenir à la période en cours'));
+        wrap.before(ban); } }
     depsBar.replaceChildren(...S.departements.map((d) => { const n = S.agents.filter((a) => a.departement_id === d.id && a.statut !== 'Sorti').length; if (!n) return null;
       return h('button', { class: d.id === st.dep ? 'on' : '', onclick: () => { st.dep = d.id; cur = anchor = selR = null; pick.clear(); rectOn = true; draw(); } }, d.nom, h('small', {}, n)); }));
     const locked = S.periodes.find((p) => p.statut === 'validee' && String(p.debut).slice(0, 10) === iso(period.debut) && (!p.departement_id || p.departement_id === st.dep));
@@ -184,6 +192,7 @@ export async function render(root) {
     for (const r of new Set(cells.map((x) => x[0]))) refreshRow(r); paintSel();
     if (blocked) toast(`${blocked} cellule(s) d'une période validée non modifiée(s) : déverrouillez-la pour modifier.`, 'bad');
     else if (cells.length > 1) toast(`${code || 'Effacé'} : ${cells.length} cellule(s) mise(s) à jour.`); }
+  window.addEventListener('beforeunload', (e) => { if (pending.size || busy) { flush(); e.preventDefault(); e.returnValue = ''; } });
   function schedule() { sync.className = 'syncst busy'; sync.textContent = 'Enregistrement…'; clearTimeout(flushT); flushT = setTimeout(flush, 500); }
   async function flush() {
     if (!pending.size) return; const items = [...pending.values()]; pending.clear(); busy++;
