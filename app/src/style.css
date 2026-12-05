@@ -263,3 +263,4 @@ table.pg{border-collapse:separate;border-spacing:0;font-size:12.5px}
 table.pg th.day{cursor:pointer}
 table.pg th.day:hover{background:var(--hover)}
 .selinfo{font-size:12px;color:var(--ink-2);background:var(--sel);padding:4px 9px;border-radius:999px;white-space:nowrap}
+.overlay:has(.modal){z-index:55}

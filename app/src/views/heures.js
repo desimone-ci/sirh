@@ -1,7 +1,8 @@
 // Heures supplémentaires : calcul automatique à partir du pointage et du calendrier.
-import { S, loadPointages, ctxFor } from '../store.js';
-import { h, icon, table, hh, fr, frLong, drawer, modal, field, sel, norm, errMsg } from '../ui.js';
-import { addDays, periodOf, periodLabel, periodOvertime, iso, droitHS } from '../calc.js';
+import { S, loadPointages, ctxFor, isLocked } from '../store.js';
+import { api } from '../api.js';
+import { h, icon, table, hh, fr, frLong, drawer, modal, field, sel, inp, norm, errMsg, toast } from '../ui.js';
+import { addDays, periodOf, periodLabel, periodOvertime, iso, droitHS, modeleResolver, dayHours } from '../calc.js';
 import { exportHeuresSup } from '../xl.js';
 
 const st = { dep: 'all', q: '', only: true };
@@ -46,6 +47,32 @@ export async function render(root) {
         ...['h15', 'h50', 'h75', 'h100', 'hsup'].map((k) => h('td', { class: 'n' }, hh(rs.reduce((s, r) => s + r[k], 0))))) }));
   }
   function kpi(l, v, s) { return h('div', { class: 'kpi' }, h('div', { class: 'l' }, l), h('div', { class: 'v' }, v || '0'), s ? h('div', { class: 's' }, s) : null); }
+  /** Horaire effectif d'une journée : { debut, fin, modif } */
+  function horaire(a, date) { const p = pm.get(a.id)?.get(iso(date)); const cd = p ? S.codes[p.code] : null; if (!cd?.travail || !cd.poste) return null;
+    const m = modeleResolver(S.modeles)(a)(cd.poste); const t5 = (x) => (x ? String(x).slice(0, 5) : '?');
+    return { debut: t5(p.debut || m?.debut), fin: t5(p.fin || m?.fin), modif: !!(p.debut || p.fin || p.pause != null) }; }
+  /** Modifier le début / la fin d'une journée travaillée, puis recalculer. */
+  function editDay(r, date, closeDrawer) {
+    const a = r.a, j = iso(date), p = pm.get(a.id)?.get(j); if (!p) return;
+    if (isLocked(j, a.departement_id)) { toast('Période validée : déverrouillez-la dans Pointage pour modifier.', 'bad'); return; }
+    const cd = S.codes[p.code], m = cd?.poste ? modeleResolver(S.modeles)(a)(cd.poste) : null, t5 = (x) => (x ? String(x).slice(0, 5) : '');
+    const deb = inp({ type: 'time', value: t5(p.debut || m?.debut) }), fin = inp({ type: 'time', value: t5(p.fin || m?.fin) }), pau = inp({ type: 'number', step: '0.25', min: 0, max: 6, value: p.pause ?? m?.pause ?? '' });
+    const note = inp({ value: p.note || '', placeholder: 'Ex. : resté pour une panne, validé par…' });
+    const info = h('div', { class: 'callout info', style: 'grid-column:1/-1' });
+    const upd = () => { const x = dayHours({ ...p, debut: deb.value || null, fin: fin.value || null, pause: pau.value === '' ? null : pau.value }, cd, m, S.params);
+      info.textContent = `Horaire prévu : ${m ? t5(m.debut) + ' → ' + t5(m.fin) + ', pause ' + m.pause + ' h' : '—'} · Heures retenues : ${hh(x.total) || 0} h (dont ${hh(x.nuit) || 0} h de nuit)`; };
+    [deb, fin, pau].forEach((x) => x.addEventListener('input', upd)); upd();
+    modal({ title: `${a.nom_complet} — ${frLong(date)} (${p.code})`, body: h('div', { class: 'grid-form' }, field('Heure de début', deb), field('Heure de fin', fin), field('Pause (h)', pau), field('Note', note), info,
+        h('div', { style: 'grid-column:1/-1' }, h('button', { type: 'button', class: 'btn sm', onclick: () => { deb.value = t5(m?.debut); fin.value = t5(m?.fin); pau.value = m?.pause ?? ''; upd(); } }, icon('clock'), 'Rétablir l\'horaire prévu'))),
+      actions: [{ label: 'Annuler' }, { label: 'Enregistrer et recalculer', cls: 'pri', run: async () => {
+        const same = (v, y) => (v || '') === t5(y);
+        const row = { agent_id: a.id, jour: j, code: p.code, heures: p.heures ?? null,
+          debut: deb.value && !same(deb.value, m?.debut) ? deb.value : null, fin: fin.value && !same(fin.value, m?.fin) ? fin.value : null,
+          pause: pau.value !== '' && Number(pau.value) !== Number(m?.pause ?? S.params.pause_defaut ?? 1) ? Number(pau.value) : null, note: note.value.trim() || null };
+        try { await api.upsert('pointages', [row]); } catch (e) { toast(errMsg(e), 'bad'); return false; }
+        pm.get(a.id).set(j, row); toast('Horaire enregistré, heures sup. recalculées.');
+        closeDrawer?.(); draw(); const nr = periodOvertime(a, pm.get(a.id), period, ctxFor(a)); detail({ ...r, ...nr }); } }] });
+  }
   function detail(r) {
     drawer((d, close) => {
       d.append(h('div', { class: 'drawer-h' }, h('div', { style: 'flex:1' }, h('h2', {}, r.nom), h('div', { class: 'sub' }, `${r.mat || ''} · ${r.dep} ${r.eq ? '· ' + r.eq : ''} · ${periodLabel(period)}`)), h('button', { class: 'iconbtn', onclick: close }, icon('x'))));
@@ -53,7 +80,10 @@ export async function render(root) {
       for (const w of r.weeks) {
         b.append(h('h4', { style: 'margin:14px 0 6px;font-size:13px' }, `Semaine du ${fr(w.lundi)} au ${fr(w.dimanche)}`, h('span', { style: 'font-weight:400;color:var(--mute)' }, ` — ${hh(w.heures)} h travaillées, ${hh(w.hsup)} h sup.`)));
         b.append(table([{ k: 'j', l: 'Jour', f: (x) => h('span', {}, frLong(x.date).replace(/ \d{4}$/, ''), x.ferie ? h('span', { class: 'tag bad', style: 'margin-left:6px' }, 'férié') : '') },
-          { k: 'code', l: 'Code' }, { k: 'total', l: 'Heures', cls: 'n', f: (x) => hh(x.total) }, { k: 'jour', l: 'dont jour', cls: 'n', f: (x) => hh(x.jour) }, { k: 'nuit', l: 'dont nuit', cls: 'n', f: (x) => hh(x.nuit) }], w.detail, {}));
+          { k: 'code', l: 'Code' },
+          { k: 'hor', l: 'Début → fin', ns: true, f: (x) => { const t = horaire(r.a, x.date); return t ? h('span', { class: t.modif ? 'tag warn' : '', title: t.modif ? 'Horaire modifié' : 'Horaire prévu' }, `${t.debut} → ${t.fin}`) : ''; } },
+          { k: 'total', l: 'Heures', cls: 'n', f: (x) => hh(x.total) }, { k: 'jour', l: 'dont jour', cls: 'n', f: (x) => hh(x.jour) }, { k: 'nuit', l: 'dont nuit', cls: 'n', f: (x) => hh(x.nuit) },
+          { k: 'ed', l: '', ns: true, f: (x) => (x.date >= period.debut && x.date <= period.fin && S.codes[x.code]?.travail ? h('button', { class: 'btn ghost sm', title: 'Modifier l\'heure de début ou de fin', onclick: (e) => { e.stopPropagation(); editDay(r, x.date, close); } }, icon('clock'), 'Modifier') : '') }], w.detail, {}));
         b.append(h('div', { style: 'display:flex;gap:14px;font-size:12.5px;margin-top:6px;color:var(--ink-2)' }, ...[['15 %', w.h15], ['50 %', w.h50], ['75 %', w.h75], ['100 %', w.h100]].map(([l, v]) => h('span', {}, l + ' : ', h('b', {}, hh(v) || '0')))));
       }
       d.append(b);

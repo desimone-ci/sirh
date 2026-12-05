@@ -25,6 +25,7 @@ export async function render(root) {
     h('button', { class: 'btn ghost', title: 'Période suivante', onclick: () => go(1) }, icon('chevr')),
     h('button', { class: 'btn sm', onclick: () => { period = periodOf(new Date(), Number(S.params.periode_jour_debut || 16)); load(); } }, 'Aujourd\'hui'),
     h('span', { class: 'sp' }), selInfo, q, sync,
+    h('button', { class: 'btn', onclick: () => { if (!cur) { toast('Sélectionnez d\'abord une ou plusieurs cases (clic, Ctrl + clic, ou clic sur une date).'); return; } detail(cur[0], cur[1], selCells()); }, title: 'Modifier l\'heure de début ou de fin des cases sélectionnées (ou Entrée / double-clic)' }, icon('clock'), 'Horaires'),
     h('button', { class: 'btn', onclick: cycleDlg, title: 'Remplir les cellules sélectionnées avec un cycle de rotation' }, icon('wand'), 'Cycle'),
     lockBtn,
     h('button', { class: 'btn', onclick: exportDlg }, icon('print'), 'Exporter pour signature'));
@@ -71,7 +72,7 @@ export async function render(root) {
       const pmap = pm.get(a.id);
       days.forEach((d, ci) => { const p = pmap?.get(d); const c = p ? S.codes[p.code] : null; const fe = S.feries.has(d), we = new Date(d + 'T00:00:00Z').getUTCDay() === 0;
         const ov = p && (p.debut || p.fin || p.heures != null || p.pause != null || p.note);
-        html += `<td class="c${fe ? ' fe' : we ? ' we' : ''}${ov ? ' ov' : ''}${lk ? ' lock' : ''}" data-r="${ri}" data-c="${ci}">${p ? `<span style="${spanStyle(c)}">${esc(p.code)}</span>` : ''}</td>`; });
+        html += `<td class="c${fe ? ' fe' : we ? ' we' : ''}${ov ? ' ov' : ''}${lk ? ' lock' : ''}" data-r="${ri}" data-c="${ci}"${ov ? ` title="${esc(ovTip(p))}"` : ''}>${p ? `<span style="${spanStyle(c)}">${esc(p.code)}</span>` : ''}</td>`; });
       html += totals(a) + '</tr>';
     });
     html += '</tbody></table>';
@@ -94,7 +95,7 @@ export async function render(root) {
     const a = rows[ri]; const tr = wrap.querySelector(`tr[data-r="${ri}"]`); if (!tr) return;
     const pmap = pm.get(a.id);
     tr.querySelectorAll('td.c').forEach((td) => { const d = days[+td.dataset.c]; const p = pmap?.get(d); const c = p ? S.codes[p.code] : null;
-      td.innerHTML = p ? `<span style="${spanStyle(c)}">${esc(p.code)}</span>` : ''; td.classList.toggle('ov', !!(p && (p.debut || p.fin || p.heures != null || p.pause != null || p.note))); });
+      td.innerHTML = p ? `<span style="${spanStyle(c)}">${esc(p.code)}</span>` : ''; const ov = !!(p && (p.debut || p.fin || p.heures != null || p.pause != null || p.note)); td.classList.toggle('ov', ov); if (ov) td.title = ovTip(p); else td.removeAttribute('title'); });
     tr.querySelectorAll('td.tot').forEach((t) => t.remove());
     tr.insertAdjacentHTML('beforeend', totals(a));
   }
@@ -166,6 +167,9 @@ export async function render(root) {
     try { await navigator.clipboard.writeText(out.join('\n')); toast('Copié.'); } catch (e) {} }
 
   /* ---------- écriture ---------- */
+  function ovTip(p) { const x = [];
+    if (p.debut || p.fin) x.push(`Horaire modifié : ${p.debut ? String(p.debut).slice(0, 5) : 'prévu'} → ${p.fin ? String(p.fin).slice(0, 5) : 'prévu'}`);
+    if (p.pause != null) x.push(`pause ${p.pause} h`); if (p.heures != null) x.push(`${p.heures} h forcées`); if (p.note) x.push(p.note); return x.join(' · '); }
   function setCell(r, c, code, extra, quiet) {
     const a = rows[r], d = days[c]; if (!a) return false;
     if (isLocked(d, a.departement_id)) { if (!quiet) toast('Période validée : déverrouillez-la pour modifier.', 'bad'); return false; }
@@ -203,8 +207,9 @@ export async function render(root) {
     const a = rows[r], d = days[c]; if (!a) return; const p = pm.get(a.id)?.get(d) || {};
     const codeS = sel([['', '— vide —'], ...S.codeList.map((x) => [x.code, `${x.code} — ${x.libelle}`])], p.code || '');
     const mf = modeleResolver(S.modeles)(a);
-    const deb = inp({ type: 'time', value: p.debut ? String(p.debut).slice(0, 5) : '' }), fin = inp({ type: 'time', value: p.fin ? String(p.fin).slice(0, 5) : '' });
-    const pau = inp({ type: 'number', step: '0.25', min: 0, max: 6, value: p.pause ?? '' }), hrs = inp({ type: 'number', step: '0.25', min: 0, max: 24, value: p.heures ?? '' });
+    const cd0 = S.codes[p.code], m0 = cd0?.poste ? mf(cd0.poste) : null, t5 = (x) => (x ? String(x).slice(0, 5) : '');
+    const deb = inp({ type: 'time', value: t5(p.debut || m0?.debut) }), fin = inp({ type: 'time', value: t5(p.fin || m0?.fin) });
+    const pau = inp({ type: 'number', step: '0.25', min: 0, max: 6, value: p.pause ?? m0?.pause ?? '' }), hrs = inp({ type: 'number', step: '0.25', min: 0, max: 24, value: p.heures ?? '' });
     const note = inp({ value: p.note || '', placeholder: 'Ex. : remplacement, heures validées par…' });
     const info = h('div', { class: 'callout info', style: 'grid-column:1/-1' });
     const upd = () => { const cd = S.codes[codeS.value]; const m = cd?.poste ? mf(cd.poste) : null;
@@ -214,11 +219,18 @@ export async function render(root) {
     const nA = new Set(cells.map((x) => x[0])).size, jours = [...new Set(cells.map((x) => x[1]))].sort((x, y) => x - y);
     const title = multi ? `${nA} agent(s) — ${jours.length === 1 ? frLong(days[jours[0]]) : jours.length + ' jours (' + fr(days[jours[0]]) + ' → ' + fr(days[jours[jours.length - 1]]) + ')'}` : `${a.nom_complet} — ${frLong(d)}`;
     const qui = multi ? h('div', { class: 'callout', style: 'grid-column:1/-1;max-height:110px;overflow:auto;font-size:12.5px' }, 'Saisie groupée pour : ' + [...new Set(cells.map((x) => rows[x[0]].nom_complet))].join(', ')) : null;
-    modal({ title, body: h('div', { class: 'grid-form' }, qui, field('Code', codeS, 'wide'), field('Début (si différent)', deb), field('Fin (si différent)', fin), field('Pause (h)', pau), field('Heures forcées', hrs), field('Note', note, 'wide'), info),
+    modal({ title, body: h('div', { class: 'grid-form' }, qui, field('Code', codeS, 'wide'), field('Heure de début', deb), field('Heure de fin', fin), field('Pause (h)', pau), field('Heures forcées (rare)', hrs),
+      h('div', { style: 'grid-column:1/-1;display:flex;gap:8px;align-items:center;font-size:12.5px;color:var(--ink-2)' },
+        h('button', { type: 'button', class: 'btn sm', onclick: () => { const cd = S.codes[codeS.value]; const m = cd?.poste ? mf(cd.poste) : null; deb.value = t5(m?.debut); fin.value = t5(m?.fin); pau.value = m?.pause ?? ''; hrs.value = ''; upd(); } }, icon('clock'), 'Rétablir l\'horaire prévu'),
+        multi ? 'Pour chaque agent, seul ce qui diffère de son horaire d\'équipe est enregistré.' : 'Modifiez le début ou la fin si l\'agent a travaillé à d\'autres heures.'), field('Note', note, 'wide'), info),
       actions: [{ label: 'Annuler' }, { label: 'Enregistrer', cls: 'pri', run: () => {
         const v = (x) => (x.value === '' ? null : x.value);
-        const ex = codeS.value ? { debut: v(deb), fin: v(fin), pause: v(pau), heures: v(hrs), note: note.value.trim() || null } : null;
-        let n = 0, blocked = 0; for (const [r2, c2] of cells) { if (setCell(r2, c2, codeS.value || null, ex, multi)) n++; else if (isLocked(days[c2], rows[r2]?.departement_id)) blocked++; }
+        // n'enregistrer un horaire que s'il diffère de l'horaire prévu de l'agent (équipe / département / défaut)
+        const exFor = (ag) => { if (!codeS.value) return null; const cd = S.codes[codeS.value]; if (!cd?.travail) return { debut: null, fin: null, pause: null, heures: null, note: note.value.trim() || null }; const m = cd?.poste ? modeleResolver(S.modeles)(ag)(cd.poste) : null;
+          const same = (x, y) => (x || '') === t5(y); const pz = v(pau);
+          return { debut: deb.value && !same(deb.value, m?.debut) ? deb.value : null, fin: fin.value && !same(fin.value, m?.fin) ? fin.value : null,
+            pause: pz != null && Number(pz) !== Number(m?.pause ?? S.params.pause_defaut ?? 1) ? pz : null, heures: v(hrs), note: note.value.trim() || null }; };
+        let n = 0, blocked = 0; for (const [r2, c2] of cells) { if (setCell(r2, c2, codeS.value || null, exFor(rows[r2]), multi)) n++; else if (isLocked(days[c2], rows[r2]?.departement_id)) blocked++; }
         for (const r2 of new Set(cells.map((x) => x[0]))) refreshRow(r2); paintSel(); setTimeout(() => wrap.focus(), 0);
         if (multi) toast(`${n} cellule(s) enregistrée(s)${blocked ? ` · ${blocked} en période validée ignorée(s)` : ''}.`, blocked ? 'bad' : undefined); } }] });
   }
