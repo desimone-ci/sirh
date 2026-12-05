@@ -43,6 +43,7 @@ function supa() {
     },
     async insert(table, rows) { return chk(await sb.from(table).insert(rows).select()); },
     async update(table, match, patch) { let q = sb.from(table).update(patch); q = apply(q, { eq: match }); return chk(await q.select()); },
+    async updateIn(table, col, vals, patch) { if (!vals.length) return []; return chk(await sb.from(table).update(patch).in(col, vals).select('id')); },
     async del(table, match) { let q = sb.from(table).delete(); q = apply(q, { eq: match }); chk(await q); },
     async delIn(table, col, values, extra = {}) { for (let i = 0; i < values.length; i += 300) { let q = sb.from(table).delete().in(col, values.slice(i, i + 300)); q = apply(q, { eq: extra }); chk(await q); } },
     async rpc(fn, args) { return chk(await sb.rpc(fn, args)); },
@@ -87,6 +88,7 @@ function mock() {
       save(); return out;
     },
     async insert(t, rows) { return this.upsert(t, [].concat(rows).map((r) => ({ ...r, id: r.id || id() }))); },
+    async updateIn(t, col, vals, patch) { const out = []; for (const v of vals) out.push(...await this.update(t, { [col]: v }, patch)); return out; },
     async update(t, m, patch) { const out = []; T(t).forEach((r, i) => { if (match(r, { eq: m })) { T(t)[i] = { ...r, ...patch }; out.push(T(t)[i]); } }); save(); return out; },
     async del(t, m) { db[t] = T(t).filter((r) => !match(r, { eq: m })); save(); },
     async delIn(t, col, vals, extra = {}) { const s = new Set(vals.map(String)); db[t] = T(t).filter((r) => !(s.has(String(r[col])) && match(r, { eq: extra }))); save(); },

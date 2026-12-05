@@ -192,7 +192,9 @@ export async function commitPointage(parsed, { equipes = true } = {}) {
   }
   // 1 bis. droit aux heures sup. : un agent absent de l'onglet d'heures du fichier n'a pas d'heures sup.
   let droits = 0;
-  if (parsed.aOngletHS) for (const l of parsed.lignes) { const v = parsed.dansHS.has(l.agent.id); if (l.agent.droit_hs !== v) { await api.update('agents', { id: l.agent.id }, { droit_hs: v }); l.agent.droit_hs = v; droits++; } }
+  if (parsed.aOngletHS) { const grp = { true: [], false: [] };
+    for (const l of parsed.lignes) { const v = parsed.dansHS.has(l.agent.id); if (l.agent.droit_hs !== v && !grp[v].includes(l.agent.id)) { grp[v].push(l.agent.id); l.agent.droit_hs = v; droits++; } }
+    for (const v of [true, false]) for (let i = 0; i < grp[v].length; i += 100) await api.updateIn('agents', 'id', grp[v].slice(i, i + 100), { droit_hs: v }); }
   // 2. pointages
   const resolve = modeleResolver(S.modeles); const rows = [];
   for (const l of parsed.lignes) {
@@ -242,86 +244,119 @@ async function save(wb, name) {
   const buf = await wb.xlsx.writeBuffer(); const url = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
   const a = document.createElement('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 3000);
 }
+const tint = (hex, k = 0.22) => { const m = String(hex || '#64748b').replace('#', ''); const v = [0, 2, 4].map((i) => Math.round(parseInt(m.slice(i, i + 2), 16) * k + 255 * (1 - k)));
+  return 'FF' + v.map((x) => x.toString(16).padStart(2, '0')).join('').toUpperCase(); };
 const argb = (hex) => 'FF' + String(hex || '#64748b').replace('#', '').toUpperCase();
 const safeName = (s) => String(s).replace(/[\\/*?:[\]]/g, ' ').slice(0, 31);
 const agentsOf = (depId) => S.agents.filter((a) => a.statut !== 'Sorti' && (!depId || a.departement_id === depId))
   .sort((a, b) => (S.departements.find((d) => d.id === a.departement_id)?.ordre ?? 999) - (S.departements.find((d) => d.id === b.departement_id)?.ordre ?? 999) || (a._eq || '').localeCompare(b._eq || '') || a.ordre - b.ordre);
 
-export async function exportPointage(period, depIds) {
-  const pm = await loadPointages(period.debut, period.fin);
-  const wb = new ExcelJS.Workbook(); wb.creator = 'SIRH DESIMONE-CI';
+const fill = (argb) => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } });
+const depName = (depIds) => (depIds.length === 1 ? S.departements.find((d) => d.id === depIds[0])?.nom || '' : 'Tous les départements');
+
+/** Feuille « Pointage » : tous les départements demandés, l'un sous l'autre. */
+async function sheetPointage(wb, period, depIds, pm) {
   const days = []; for (let d = period.debut; d <= period.fin; d = addDays(d, 1)) days.push(d);
   const codes = S.codeList.filter((c) => c.actif !== false);
+  const ws = wb.addWorksheet('Pointage', { views: [{ state: 'frozen', xSplit: 4, ySplit: 6 }] });
+  const nc = 4 + days.length + codes.length;
+  await header(wb, ws, `Feuille de pointage — ${depName(depIds)}`, `Période du ${periodLabel(period)}`, nc);
+  const r5 = ws.getRow(5), r6 = ws.getRow(6);
+  ['N°', 'Matricule', 'Nom et prénoms', 'Fonction'].forEach((t, i) => { ws.mergeCells(5, i + 1, 6, i + 1); ws.getCell(5, i + 1).value = t; });
+  days.forEach((d, i) => { r5.getCell(5 + i).value = ['D', 'L', 'M', 'M', 'J', 'V', 'S'][d.getUTCDay()]; r6.getCell(5 + i).value = d.getUTCDate();
+    const fe = S.feries.has(iso(d)), we = d.getUTCDay() === 0; for (const rr of [r5, r6]) { const c = rr.getCell(5 + i); if (fe || we) c.fill = fill(fe ? 'FFFDECEC' : 'FFEDEEF1'); if (fe) c.font = { bold: true, color: { argb: RED } }; } });
+  codes.forEach((c, i) => { ws.mergeCells(5, 5 + days.length + i, 6, 5 + days.length + i); const hc = ws.getCell(5, 5 + days.length + i); hc.value = c.code; hc.fill = fill(tint(c.couleur)); hc.font = { bold: true, color: { argb: argb(c.couleur) } }; });
+  for (const rr of [r5, r6]) rr.eachCell({ includeEmpty: true }, (c, col) => { if (col > nc) return; c.font = { bold: true, size: 9, ...(c.font || {}) }; c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; c.border = box; if (!c.fill) c.fill = fill(GREY); });
+  let r = 7, n = 0;
   for (const depId of depIds) {
     const dep = S.departements.find((d) => d.id === depId); const ag = agentsOf(depId); if (!ag.length) continue;
-    const ws = wb.addWorksheet(safeName(dep?.nom || 'Tous'), { views: [{ state: 'frozen', xSplit: 4, ySplit: 6 }] });
-    const nc = 4 + days.length + codes.length;
-    await header(wb, ws, `Feuille de pointage — ${dep?.nom || ''}`, `Période du ${periodLabel(period)}`, nc);
-    const r5 = ws.getRow(5), r6 = ws.getRow(6);
-    ['N°', 'Matricule', 'Nom et prénoms', 'Fonction'].forEach((t, i) => { ws.mergeCells(5, i + 1, 6, i + 1); ws.getCell(5, i + 1).value = t; });
-    days.forEach((d, i) => { r5.getCell(5 + i).value = ['D', 'L', 'M', 'M', 'J', 'V', 'S'][d.getUTCDay()]; r6.getCell(5 + i).value = d.getUTCDate();
-      const fe = S.feries.has(iso(d)), we = d.getUTCDay() === 0; for (const rr of [r5, r6]) { const c = rr.getCell(5 + i); if (fe || we) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fe ? 'FFFDECEC' : 'FFEDEEF1' } }; if (fe) c.font = { bold: true, color: { argb: RED } }; } });
-    codes.forEach((c, i) => { ws.mergeCells(5, 5 + days.length + i, 6, 5 + days.length + i); ws.getCell(5, 5 + days.length + i).value = c.code; });
-    for (const rr of [r5, r6]) rr.eachCell({ includeEmpty: true }, (c, col) => { if (col > nc) return; c.font = { bold: true, size: 9, ...(c.font || {}) }; c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; c.border = box; if (!c.fill) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GREY } }; });
-    let r = 7, n = 0, lastEq;
+    if (depIds.length > 1) { ws.mergeCells(r, 1, r, nc); const c = ws.getCell(r, 1); c.value = dep?.nom || ''; c.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } }; c.fill = fill(INK); r++; }
+    let lastEq;
     for (const a of ag) {
-      if (a._eq !== lastEq) { lastEq = a._eq; ws.mergeCells(r, 1, r, nc); const c = ws.getCell(r, 1); c.value = a._eq || 'Sans équipe'; c.font = { bold: true, size: 9, color: { argb: 'FF3C4049' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GREY } }; r++; }
+      if (a._eq !== lastEq) { lastEq = a._eq; ws.mergeCells(r, 1, r, nc); const c = ws.getCell(r, 1); c.value = a._eq || 'Sans équipe'; c.font = { bold: true, size: 9, color: { argb: 'FF3C4049' } }; c.fill = fill(GREY); r++; }
       const row = ws.getRow(r); n++;
       row.values = [n, a.matricule || '', a.nom_complet, a.fonction || ''];
       const pmap = pm.get(a.id) || new Map(); const cnt = {};
       days.forEach((d, i) => { const p = pmap.get(iso(d)); const c = row.getCell(5 + i); c.border = box; c.alignment = { horizontal: 'center' };
-        if (p) { c.value = p.code; cnt[p.code] = (cnt[p.code] || 0) + 1; const col = S.codes[p.code]?.couleur; if (p.code !== 'D') { c.font = { bold: true, size: 9, color: { argb: argb(col) } }; } else c.font = { size: 9 }; }
-        else if (S.feries.has(iso(d)) || d.getUTCDay() === 0) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF7F7F8' } }; });
+        if (p) { c.value = p.code; cnt[p.code] = (cnt[p.code] || 0) + 1; const col = S.codes[p.code]?.couleur; c.fill = fill(tint(col)); c.font = { bold: true, size: 9, color: { argb: argb(col) } }; }
+        else if (S.feries.has(iso(d)) || d.getUTCDay() === 0) c.fill = fill('FFF7F7F8'); });
       codes.forEach((c, i) => { const cell = row.getCell(5 + days.length + i); cell.value = cnt[c.code] || null; cell.border = box; cell.alignment = { horizontal: 'center' }; cell.font = { size: 9, bold: true }; });
       for (let i = 1; i <= 4; i++) { const c = row.getCell(i); c.border = box; c.font = { size: 9 }; }
       row.height = 15; r++;
     }
-    ws.getColumn(1).width = 4; ws.getColumn(2).width = 9; ws.getColumn(3).width = 30; ws.getColumn(4).width = 22;
-    days.forEach((_, i) => { ws.getColumn(5 + i).width = 4.2; }); codes.forEach((_, i) => { ws.getColumn(5 + days.length + i).width = 5; });
-    signatures(ws, r + 2, nc); setup(ws);
   }
-  await save(wb, `Pointage_${iso(period.debut)}_${iso(period.fin)}.xlsx`);
+  ws.getColumn(1).width = 4; ws.getColumn(2).width = 9; ws.getColumn(3).width = 30; ws.getColumn(4).width = 22;
+  days.forEach((_, i) => { ws.getColumn(5 + i).width = 4.2; }); codes.forEach((_, i) => { ws.getColumn(5 + days.length + i).width = 5; });
+  // légende des codes avec leurs couleurs
+  r += 1; ws.getCell(r, 2).value = 'Légende :'; ws.getCell(r, 2).font = { bold: true, size: 9 };
+  { let rr = r; const per = 4; codes.forEach((c, i) => { const row = rr + Math.floor(i / per), base = 5 + (i % per) * 8;
+      const k = ws.getCell(row, base); k.value = c.code; k.fill = fill(tint(c.couleur)); k.font = { bold: true, size: 9, color: { argb: argb(c.couleur) } }; k.alignment = { horizontal: 'center' }; k.border = box;
+      ws.mergeCells(row, base + 1, row, base + 6); const l = ws.getCell(row, base + 1); l.value = c.libelle || ''; l.font = { size: 9 }; });
+    r = rr + Math.ceil(codes.length / per); }
+  signatures(ws, r + 2, nc); setup(ws);
+  return n;
 }
 
-export async function exportHeuresSup(period, depIds) {
-  const { from, to } = { from: addDays(period.debut, -6), to: period.fin };
-  const pm = await loadPointages(from, to);
-  const wb = new ExcelJS.Workbook(); const weeks = weeksOfPeriod(period);
-  const syn = wb.addWorksheet('Synthèse'); const synRows = [];
+/** Feuille « Heures sup. » : agents ayant droit, semaine par semaine, sous-total par département. */
+async function sheetHeuresSup(wb, period, depIds, pm, synRows) {
+  const weeks = weeksOfPeriod(period);
+  const ws = wb.addWorksheet('Heures sup.', { views: [{ state: 'frozen', xSplit: 3, ySplit: 6 }] });
+  const nc = 3 + weeks.length * 5 + 6;
+  await header(wb, ws, `Heures supplémentaires — ${depName(depIds)}`, `Période du ${periodLabel(period)} · décret n° 96-203 art. 24 · semaines du lundi au dimanche · agents ayant droit aux heures sup.`, nc);
+  ['Matricule', 'Nom et prénoms', 'Fonction'].forEach((t, i) => { ws.mergeCells(5, i + 1, 6, i + 1); ws.getCell(5, i + 1).value = t; });
+  weeks.forEach((w, k) => { const c0 = 4 + k * 5; ws.mergeCells(5, c0, 5, c0 + 4); ws.getCell(5, c0).value = `Sem. ${fr(w.lundi).slice(0, 5)} → ${fr(w.dimanche).slice(0, 5)}`;
+    ['Heures', '15 %', '50 %', '75 %', '100 %'].forEach((t, i) => { ws.getCell(6, c0 + i).value = t; }); });
+  const t0 = 4 + weeks.length * 5; ws.mergeCells(5, t0, 5, t0 + 5); ws.getCell(5, t0).value = 'TOTAL PÉRIODE';
+  ['Heures', '15 %', '50 %', '75 %', '100 %', 'Total H.S.'].forEach((t, i) => { ws.getCell(6, t0 + i).value = t; });
+  for (const rr of [5, 6]) for (let c = 1; c <= nc; c++) { const cell = ws.getCell(rr, c); cell.font = { bold: true, size: 9, color: c >= t0 ? { argb: 'FFFFFFFF' } : undefined }; cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; cell.border = box; cell.fill = fill(c >= t0 ? INK : GREY); }
+  const totalRow = (r, label, tot, bg) => { const tr = ws.getRow(r); tr.getCell(2).value = label;
+    for (let c = 1; c <= nc; c++) { const cell = tr.getCell(c); cell.font = { bold: true, size: 9, color: bg === INK ? { argb: 'FFFFFFFF' } : undefined }; cell.border = box; cell.fill = fill(bg); if (c > 3) { cell.value = Math.round(tot[c] * 100) / 100 || null; cell.alignment = { horizontal: 'center' }; cell.numFmt = '0.##'; } } };
+  let r = 7, n = 0; const grand = Array(nc + 1).fill(0);
   for (const depId of depIds) {
     const dep = S.departements.find((d) => d.id === depId); const ag = agentsOf(depId).filter((a) => droitHS(a)); if (!ag.length) continue;
-    const ws = wb.addWorksheet(safeName(dep?.nom || 'Tous'), { views: [{ state: 'frozen', xSplit: 3, ySplit: 6 }] });
-    const nc = 3 + weeks.length * 5 + 6;
-    await header(wb, ws, `Heures supplémentaires — ${dep?.nom || ''}`, `Période du ${periodLabel(period)} · décret n° 96-203 art. 24 · semaines du lundi au dimanche`, nc);
-    ['Matricule', 'Nom et prénoms', 'Fonction'].forEach((t, i) => { ws.mergeCells(5, i + 1, 6, i + 1); ws.getCell(5, i + 1).value = t; });
-    weeks.forEach((w, k) => { const c0 = 4 + k * 5; ws.mergeCells(5, c0, 5, c0 + 4); ws.getCell(5, c0).value = `Sem. ${fr(w.lundi).slice(0, 5)} → ${fr(w.dimanche).slice(0, 5)}`;
-      ['Heures', '15 %', '50 %', '75 %', '100 %'].forEach((t, i) => { ws.getCell(6, c0 + i).value = t; }); });
-    const t0 = 4 + weeks.length * 5; ws.mergeCells(5, t0, 5, t0 + 5); ws.getCell(5, t0).value = 'TOTAL PÉRIODE';
-    ['Heures', '15 %', '50 %', '75 %', '100 %', 'Total H.S.'].forEach((t, i) => { ws.getCell(6, t0 + i).value = t; });
-    for (const rr of [5, 6]) for (let c = 1; c <= nc; c++) { const cell = ws.getCell(rr, c); cell.font = { bold: true, size: 9, color: c >= t0 ? { argb: 'FFFFFFFF' } : undefined }; cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; cell.border = box; cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: c >= t0 ? INK : GREY } }; }
-    let r = 7, lastEq; const tot = Array(nc + 1).fill(0);
+    if (depIds.length > 1) { ws.mergeCells(r, 1, r, nc); const c = ws.getCell(r, 1); c.value = dep?.nom || ''; c.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } }; c.fill = fill(INK); r++; }
+    let lastEq; const tot = Array(nc + 1).fill(0);
     for (const a of ag) {
-      if (a._eq !== lastEq) { lastEq = a._eq; ws.mergeCells(r, 1, r, nc); const c = ws.getCell(r, 1); c.value = a._eq || 'Sans équipe'; c.font = { bold: true, size: 9 }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GREY } }; r++; }
+      if (a._eq !== lastEq) { lastEq = a._eq; ws.mergeCells(r, 1, r, nc); const c = ws.getCell(r, 1); c.value = a._eq || 'Sans équipe'; c.font = { bold: true, size: 9 }; c.fill = fill(GREY); r++; }
       const res = periodOvertime(a, pm.get(a.id) || new Map(), period, ctxFor(a));
       const vals = [a.matricule || '', a.nom_complet, a.fonction || ''];
       res.weeks.forEach((w) => vals.push(w.heures || null, w.h15 || null, w.h50 || null, w.h75 || null, w.h100 || null));
       vals.push(res.heures || null, res.h15 || null, res.h50 || null, res.h75 || null, res.h100 || null, res.hsup || null);
-      const row = ws.getRow(r); row.values = vals; row.height = 15;
-      for (let c = 1; c <= nc; c++) { const cell = row.getCell(c); cell.border = box; cell.font = { size: 9, bold: c === nc }; if (c > 3) { cell.alignment = { horizontal: 'center' }; cell.numFmt = '0.##'; tot[c] += Number(cell.value || 0); } }
-      synRows.push([a.matricule || '', a.nom_complet, dep?.nom || '', a._eq || '', res.h15, res.h50, res.h75, res.h100, res.hsup]);
+      const row = ws.getRow(r); row.values = vals; row.height = 15; n++;
+      for (let c = 1; c <= nc; c++) { const cell = row.getCell(c); cell.border = box; cell.font = { size: 9, bold: c === nc }; if (c > 3) { cell.alignment = { horizontal: 'center' }; cell.numFmt = '0.##'; tot[c] += Number(cell.value || 0); grand[c] += Number(cell.value || 0); } }
+      synRows?.push([a.matricule || '', a.nom_complet, dep?.nom || '', a._eq || '', res.h15, res.h50, res.h75, res.h100, res.hsup]);
       r++;
     }
-    const tr = ws.getRow(r); tr.getCell(2).value = 'TOTAL';
-    for (let c = 1; c <= nc; c++) { const cell = tr.getCell(c); cell.font = { bold: true, size: 9 }; cell.border = box; cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GREY } }; if (c > 3) { cell.value = Math.round(tot[c] * 100) / 100 || null; cell.alignment = { horizontal: 'center' }; cell.numFmt = '0.##'; } }
-    ws.getColumn(1).width = 9; ws.getColumn(2).width = 28; ws.getColumn(3).width = 20; for (let c = 4; c <= nc; c++) ws.getColumn(c).width = 6.5;
-    signatures(ws, r + 3, nc); setup(ws);
+    totalRow(r++, depIds.length > 1 ? `TOTAL ${dep?.nom || ''}` : 'TOTAL', tot, GREY);
   }
+  if (depIds.length > 1 && n) totalRow(r++, 'TOTAL GÉNÉRAL', grand, INK);
+  if (!n) { ws.mergeCells(7, 1, 7, nc); ws.getCell(7, 1).value = 'Aucun agent ayant droit aux heures supplémentaires.'; r = 8; }
+  ws.getColumn(1).width = 9; ws.getColumn(2).width = 28; ws.getColumn(3).width = 20; for (let c = 4; c <= nc; c++) ws.getColumn(c).width = 6.5;
+  signatures(ws, r + 2, nc); setup(ws);
+  return n;
+}
+
+/** Fichier de pointage : 2 feuilles — « Pointage » et « Heures sup. ». */
+export async function exportPointage(period, depIds) {
+  const pm = await loadPointages(addDays(period.debut, -6), period.fin);
+  const wb = new ExcelJS.Workbook(); wb.creator = 'SIRH DESIMONE-CI';
+  await sheetPointage(wb, period, depIds, pm);
+  await sheetHeuresSup(wb, period, depIds, pm);
+  const nom = depIds.length === 1 ? '_' + String(depName(depIds)).replace(/\W+/g, '_') : '';
+  await save(wb, `Pointage${nom}_${iso(period.debut)}_${iso(period.fin)}.xlsx`);
+}
+
+/** Fichier d'heures sup. (écran Heures sup.) : feuille détaillée + synthèse pour la paie. */
+export async function exportHeuresSup(period, depIds) {
+  const pm = await loadPointages(addDays(period.debut, -6), period.fin);
+  const wb = new ExcelJS.Workbook(); wb.creator = 'SIRH DESIMONE-CI'; const synRows = [];
+  const syn = wb.addWorksheet('Synthèse');
+  await sheetHeuresSup(wb, period, depIds, pm, synRows);
   await header(wb, syn, 'Synthèse des heures supplémentaires (pour la paie)', `Période du ${periodLabel(period)}`, 9);
   syn.getRow(5).values = ['Matricule', 'Nom et prénoms', 'Département', 'Équipe', 'H.S. 15 %', 'H.S. 50 %', 'H.S. 75 %', 'H.S. 100 %', 'Total H.S.'];
-  syn.getRow(5).eachCell((c) => { c.font = { bold: true, size: 9, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: INK } }; c.border = box; });
+  syn.getRow(5).eachCell((c) => { c.font = { bold: true, size: 9, color: { argb: 'FFFFFFFF' } }; c.fill = fill(INK); c.border = box; });
   synRows.filter((x) => x[8] > 0).forEach((x, i) => { const row = syn.getRow(6 + i); row.values = x; row.eachCell((c) => { c.border = box; c.font = { size: 9 }; }); });
   [10, 30, 16, 22, 10, 10, 10, 10, 11].forEach((w, i) => { syn.getColumn(i + 1).width = w; }); setup(syn, false);
-  wb.worksheets.push(wb.worksheets.shift());
   await save(wb, `Heures_sup_${iso(period.debut)}_${iso(period.fin)}.xlsx`);
 }
 

@@ -249,9 +249,9 @@ export async function render(root) {
     S.periodes = await api.list('periodes'); emit(); draw(); toast(locked ? 'Période déverrouillée.' : 'Période validée et verrouillée.');
   }
   function exportDlg() {
-    const scope = sel([['cur', 'Département affiché'], ['all', 'Tous les départements (un onglet chacun)']], 'cur');
+    const scope = sel([['cur', 'Département affiché'], ['all', 'Tous les départements (les uns sous les autres)']], 'cur');
     modal({ title: 'Exporter la feuille de pointage', body: h('div', { class: 'grid-form' }, field('Contenu', scope, 'wide'),
-      h('p', { class: 'wide', style: 'margin:0;color:var(--mute);font-size:12.5px' }, `Période du ${periodLabel(period)}. Fichier Excel prêt à imprimer en paysage, avec zones de signature RH, superviseur et manager.`)),
+      h('p', { class: 'wide', style: 'margin:0;color:var(--mute);font-size:12.5px' }, `Période du ${periodLabel(period)}. Un fichier Excel avec 2 feuilles : « Pointage » (codes en couleur) et « Heures sup. » (agents ayant droit). Prêt à imprimer en paysage, avec zones de signature RH, superviseur et manager.`)),
       actions: [{ label: 'Annuler' }, { label: 'Télécharger', cls: 'pri', run: async () => { await flush(); await exportPointage(period, scope.value === 'all' ? S.departements.map((d) => d.id) : [st.dep]); } }] });
   }
 
