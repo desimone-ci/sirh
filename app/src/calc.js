@@ -5,6 +5,11 @@
 //    15 % (plafond 6 h, heures de jour) → 50 % (heures de jour) → 75 % (nuit, ou jour le dimanche) → 100 % (nuit du dimanche) ;
 //  - semaine lundi → dimanche, rattachée à la période qui contient son dimanche ;
 //  - un poste de nuit appartient à son jour de début ; la pause est retirée des heures de nuit.
+// À partir de la semaine du lundi 30/11/2026 (paramètre date_regle_chrono) : règle des heures « effectuées »
+//  (décret, art. 24 ; méthode Loidici) — les heures sont comptées dans l'ordre où elles sont travaillées,
+//  du lundi au dimanche ; les 40 premières sont normales ; chaque heure au-delà prend le taux du moment
+//  où elle est faite : jour en semaine 15 % (41e → 46e heure) puis 50 % ; nuit 75 % ; dimanche jour 75 %,
+//  dimanche nuit 100 %. Jours fériés inchangés (hors compteur, 75 % jour / 100 % nuit).
 
 export const DAY = 864e5;
 export const pd = (s) => (s ? new Date(String(s).slice(0, 10) + 'T00:00:00Z') : null);
@@ -63,9 +68,53 @@ export function dayHours(p, codeDef, modele, params) {
 
 const r2 = (x) => Math.round(x * 100) / 100;
 
+/** Tranches horaires d'une journée dans l'ordre chronologique : [{ nuit, h }] (sommes = dayHours). */
+export function daySegments(p, codeDef, modele, params) {
+  const tot = dayHours(p, codeDef, modele, params); if (!tot.total) return [];
+  const deb = toMin(p.debut || modele?.debut), fin = toMin(p.fin || modele?.fin);
+  if (!codeDef.poste || deb == null || fin == null) return [{ nuit: false, h: tot.jour }, { nuit: true, h: tot.nuit }].filter((x) => x.h > 0);
+  const end = fin <= deb ? fin + 1440 : fin;
+  const ns = toMin(params.nuit?.debut ?? '21:00'), ne = toMin(params.nuit?.fin ?? '05:00');
+  const segs = [];
+  for (let t = deb; t < end; t++) { const m = t % 1440; const n = ns > ne ? (m >= ns || m < ne) : (m >= ns && m < ne);
+    if (segs.length && segs[segs.length - 1].nuit === n) segs[segs.length - 1].h++; else segs.push({ nuit: n, h: 1 }); }
+  // ramener chaque nature (jour / nuit) au total retenu par dayHours (pause, heures forcées)
+  for (const nat of [false, true]) { const raw = segs.filter((x) => x.nuit === nat).reduce((a, x) => a + x.h, 0); const cible = nat ? tot.nuit : tot.jour;
+    for (const x of segs) if (x.nuit === nat) x.h = raw ? (x.h / raw) * cible : 0; }
+  return segs.filter((x) => x.h > 1e-9);
+}
+
+/** Règle « heures effectuées » : compteur chronologique sur la semaine. */
+function weekChrono(days, ctx) {
+  const { codes, modeleFor, feries, params } = ctx;
+  const seuil = Number(params.seuil_hebdo ?? 40), plaf = Number(params.plafond_15 ?? 6);
+  let cum = 0, total = 0, travailles = 0; const o = { h15: 0, h50: 0, h75: 0, h100: 0 }; const detail = [];
+  for (const { date, p } of days) {
+    const cd = p ? codes[p.code] : null; const m = cd?.poste ? modeleFor(cd.poste) : null;
+    const h = dayHours(p, cd, m, params); const ferie = feries.has(iso(date)), dim = date.getUTCDay() === 0;
+    detail.push({ date, code: p?.code || '', ...h, ferie, dim }); if (h.total > 0) travailles++;
+    if (ferie) { o.h75 += h.jour; o.h100 += h.nuit; continue; }
+    total += h.total;
+    for (const sg of daySegments(p, cd, m, params)) {
+      let x = sg.h;
+      const norm = Math.min(x, Math.max(0, seuil - cum)); cum += norm; x -= norm; // heures normales (jusqu'à la 40e)
+      while (x > 1e-9) {
+        if (dim) { o[sg.nuit ? 'h100' : 'h75'] += x; cum += x; x = 0; }
+        else if (sg.nuit) { o.h75 += x; cum += x; x = 0; }
+        else { const in15 = Math.min(x, Math.max(0, seuil + plaf - cum)); o.h15 += in15; cum += in15; x -= in15; if (x > 0) { o.h50 += x; cum += x; x = 0; } }
+      }
+    }
+  }
+  const res = { heures: r2(total + detail.filter((d) => d.ferie).reduce((a, d) => a + d.total, 0)), normales: r2(Math.min(total, seuil)),
+    h15: r2(o.h15), h50: r2(o.h50), h75: r2(o.h75), h100: r2(o.h100), jours: travailles, detail, regle: 'chrono' };
+  res.hsup = r2(res.h15 + res.h50 + res.h75 + res.h100);
+  return res;
+}
+
 /** Calcul d'une semaine pour un agent. days = [{date, p}] lundi→dimanche. */
 export function weekOvertime(days, ctx) {
   const { codes, modeleFor, feries, params } = ctx;
+  if (days.length && iso(mondayOf(days[0].date)) >= String(params.date_regle_chrono || '2026-11-30')) return weekChrono(days, ctx);
   const seuil = Number(params.seuil_hebdo ?? 40), plaf = Number(params.plafond_15 ?? 6);
   let total = 0, wkDay = 0, pool75 = 0, sunNight = 0, f75 = 0, f100 = 0, travailles = 0;
   const detail = [];
