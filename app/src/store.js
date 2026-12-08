@@ -46,7 +46,8 @@ export function isLocked(jour, departement_id) {
 
 /** Pointages d'une plage → Map agent_id → Map iso → pointage */
 export async function loadPointages(from, to) {
-  const rows = await api.list('pointages', { gte: { jour: iso(from) }, lte: { jour: iso(to) } });
+  // ordre fixe obligatoire : sans lui, la pagination par 1 000 lignes peut sauter des pointages
+  const rows = await api.list('pointages', { gte: { jour: iso(from) }, lte: { jour: iso(to) }, order: ['jour', 'agent_id'] });
   const m = new Map();
   for (const r of rows) { const k = String(r.jour).slice(0, 10); if (!m.has(r.agent_id)) m.set(r.agent_id, new Map()); m.get(r.agent_id).set(k, { ...r, jour: k }); }
   return m;

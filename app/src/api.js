@@ -30,7 +30,9 @@ function supa() {
       for (let from = 0; ; from += page) {
         let q = sb.from(table).select(f.select || '*');
         q = apply(q, f);
-        for (const o of [].concat(f.order || [])) { const [c, dir] = o.split(' '); q = q.order(c, { ascending: dir !== 'desc' }); }
+        // ordre stable par défaut : indispensable pour paginer sans perdre ni doubler de lignes
+        const ord = f.order || (table === 'pointages' ? ['jour', 'agent_id'] : ['agents', 'conges', 'contrats', 'departements', 'equipes', 'journal', 'modeles_poste', 'periodes'].includes(table) ? ['id'] : []);
+        for (const o of [].concat(ord)) { const [c, dir] = o.split(' '); q = q.order(c, { ascending: dir !== 'desc' }); }
         if (f.limit) { q = q.limit(f.limit); return chk(await q); }
         const rows = chk(await q.range(from, from + page - 1)); out.push(...rows);
         if (rows.length < page) return out;
