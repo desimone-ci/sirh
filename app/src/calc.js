@@ -5,7 +5,7 @@
 //    15 % (plafond 6 h, heures de jour) → 50 % (heures de jour) → 75 % (nuit, ou jour le dimanche) → 100 % (nuit du dimanche) ;
 //  - semaine lundi → dimanche, rattachée à la période qui contient son dimanche ;
 //  - un poste de nuit appartient à son jour de début ; la pause est retirée des heures de nuit.
-// À partir de la semaine du lundi 30/11/2026 (paramètre date_regle_chrono) : règle des heures « effectuées »
+// À partir de la semaine du lundi 16/11/2026 (paramètre date_regle_chrono) : règle des heures « effectuées »
 //  (décret, art. 24 ; méthode Loidici) — les heures sont comptées dans l'ordre où elles sont travaillées,
 //  du lundi au dimanche ; les 40 premières sont normales ; chaque heure au-delà prend le taux du moment
 //  où elle est faite : jour en semaine 15 % (41e → 46e heure) puis 50 % ; nuit 75 % ; dimanche jour 75 %,
@@ -114,7 +114,7 @@ function weekChrono(days, ctx) {
 /** Calcul d'une semaine pour un agent. days = [{date, p}] lundi→dimanche. */
 export function weekOvertime(days, ctx) {
   const { codes, modeleFor, feries, params } = ctx;
-  if (days.length && iso(mondayOf(days[0].date)) >= String(params.date_regle_chrono || '2026-11-30')) return weekChrono(days, ctx);
+  if (days.length && iso(mondayOf(days[0].date)) >= String(params.date_regle_chrono || '2026-11-16')) return weekChrono(days, ctx);
   const seuil = Number(params.seuil_hebdo ?? 40), plaf = Number(params.plafond_15 ?? 6);
   let total = 0, wkDay = 0, pool75 = 0, sunNight = 0, f75 = 0, f100 = 0, travailles = 0;
   const detail = [];
