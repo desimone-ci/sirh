@@ -9,7 +9,7 @@
 //  (décret, art. 24 ; méthode Loidici) — les heures sont comptées dans l'ordre où elles sont travaillées,
 //  du lundi au dimanche ; les 40 premières sont normales ; chaque heure au-delà prend le taux du moment
 //  où elle est faite : jour en semaine 15 % (41e → 46e heure) puis 50 % ; nuit 75 % ; dimanche jour 75 %,
-//  dimanche nuit 100 %. Jours fériés inchangés (hors compteur, 75 % jour / 100 % nuit).
+//  dimanche nuit (21 h → 5 h) 100 % si l'agent a travaillé les 7 jours de la semaine, sinon 75 %. Jours fériés inchangés (hors compteur, 75 % jour / 100 % nuit).
 
 export const DAY = 864e5;
 export const pd = (s) => (s ? new Date(String(s).slice(0, 10) + 'T00:00:00Z') : null);
@@ -89,6 +89,8 @@ function weekChrono(days, ctx) {
   const { codes, modeleFor, feries, params } = ctx;
   const seuil = Number(params.seuil_hebdo ?? 40), plaf = Number(params.plafond_15 ?? 6);
   let cum = 0, total = 0, travailles = 0; const o = { h15: 0, h50: 0, h75: 0, h100: 0 }; const detail = [];
+  // nuit du dimanche (dim. 21 h → lun. 5 h) à 100 % seulement si l'agent a travaillé les 7 jours de la semaine, sinon 75 %
+  const septJours = days.length === 7 && days.every(({ p }) => { const cd = p ? codes[p.code] : null; return !!cd?.travail && dayHours(p, cd, cd.poste ? modeleFor(cd.poste) : null, params).total > 0; });
   for (const { date, p } of days) {
     const cd = p ? codes[p.code] : null; const m = cd?.poste ? modeleFor(cd.poste) : null;
     const h = dayHours(p, cd, m, params); const ferie = feries.has(iso(date)), dim = date.getUTCDay() === 0;
@@ -99,7 +101,7 @@ function weekChrono(days, ctx) {
       let x = sg.h;
       const norm = Math.min(x, Math.max(0, seuil - cum)); cum += norm; x -= norm; // heures normales (jusqu'à la 40e)
       while (x > 1e-9) {
-        if (dim) { o[sg.nuit ? 'h100' : 'h75'] += x; cum += x; x = 0; }
+        if (dim) { o[sg.nuit && septJours ? 'h100' : 'h75'] += x; cum += x; x = 0; }
         else if (sg.nuit) { o.h75 += x; cum += x; x = 0; }
         else { const in15 = Math.min(x, Math.max(0, seuil + plaf - cum)); o.h15 += in15; cum += in15; x -= in15; if (x > 0) { o.h50 += x; cum += x; x = 0; } }
       }
