@@ -8,14 +8,14 @@ import { exportList } from '../xl.js';
 const st = { statut: 'Actif', dep: '', ct: '', q: '' };
 const chk = new Set(); // agents cochés pour une modification groupée
 // Champs modifiables en groupe (les champs propres à chaque personne — nom, matricule, CNPS… — sont exclus).
-const GROUP = ['fonction', 'departement_id', 'equipe_id', 'categorie', 'cat', 'grade', 'type_contrat', 'droit_hs', 'debut_contrat', 'fin_contrat', 'site',
+const GROUP = ['fonction', 'departement_id', 'equipe_id', 'categorie', 'cat', 'grade', 'type_contrat', 'droit_hs', 'jour_nuit', 'debut_contrat', 'fin_contrat', 'site',
   'salaire_net', 'paiement', 'logement_prime', 'residence', 'restauration', 'badge', 'visite_embauche', 'visite_periodique', 'remarque'];
 const FIELDS = [
   ['IDENTITÉ'], ['matricule', 'Matricule'], ['cnps', 'N° CNPS'], ['civilite', 'Civilité', ['', 'Monsieur', 'Madame', 'Mademoiselle']], ['nom_complet', 'Nom et prénoms *'], ['nom', 'Nom'], ['prenoms', 'Prénoms'],
   ['sexe', 'Sexe', ['', 'M', 'F']], ['date_naissance', 'Date de naissance', 'date'], ['situation', 'Situation matrimoniale', ['', 'Célibataire', 'Marié(e)', 'Divorcé(e)', 'Veuf(ve)']], ['enfants', "Nombre d'enfants", 'number'],
   ['contacts', 'Contacts'], ['nationalite', 'Nationalité'], ['provenance', 'Provenance'],
   ['POSTE & CONTRAT'], ['fonction', 'Fonction'], ['departement_id', 'Département', 'dep'], ['equipe_id', 'Équipe', 'eq'], ['categorie', 'Catégorie'], ['cat', 'Cat.'], ['grade', 'Grade'],
-  ['type_contrat', 'Type de contrat', ['', 'CDD', 'CDI']], ['droit_hs', 'Droit aux heures sup.', 'hs'], ['debut_contrat', 'Début de contrat (embauche)', 'date'], ['fin_contrat', 'Fin de contrat', 'date'], ['site', 'Site'],
+  ['type_contrat', 'Type de contrat', ['', 'CDD', 'CDI']], ['droit_hs', 'Droit aux heures sup.', 'hs'], ['jour_nuit', 'Groupe horaire', 'jn'], ['debut_contrat', 'Début de contrat (embauche)', 'date'], ['fin_contrat', 'Fin de contrat', 'date'], ['site', 'Site'],
   ['RÉMUNÉRATION & AVANTAGES'], ['salaire_net', 'Salaire net (FCFA)', 'number'], ['paiement', 'Paiement', ['', 'Bank', 'Cash']], ['logement_prime', 'Logement / Prime'], ['residence', 'Résidence'], ['restauration', 'Restauration'],
   ['badge', 'Badge accès'], ['visite_embauche', 'Visite médicale d\'embauche'], ['visite_periodique', 'Visite médicale périodique'],
   ['SORTIE'], ['statut', 'Statut', ['Actif', 'Sorti']], ['date_sortie', 'Date de sortie', 'date'], ['motif_sortie', 'Motif', ['', 'Fin de CDD', 'Démission', 'Licenciement', "Rupture période d'essai", 'Transfert inter-sites', 'Décès', 'Autre départ']], ['detail_sortie', 'Détail'], ['remarque', 'Remarque'],
@@ -82,6 +82,7 @@ export function openAgent(id, tab = 'fiche') {
         if (t === 'dep') c = sel([['', '—'], ...S.departements.map((x) => [String(x.id), x.nom])], a[k] != null ? String(a[k]) : '');
         else if (t === 'eq') { c = sel([['', '—'], ...S.equipes.filter((e) => !a.departement_id || e.departement_id === a.departement_id).map((x) => [String(x.id), x.nom])], a[k] != null ? String(a[k]) : ''); }
         else if (t === 'hs') c = sel([['', 'Automatique (non pour les cadres)'], ['true', 'Oui'], ['false', 'Non']], a[k] == null ? '' : String(a[k]));
+        else if (t === 'jn') c = sel([['false', 'Jour uniquement (horaire de l\'équipe)'], ['true', 'Jour-nuit 4 D / 4 N (D 9h–21h, N 21h–9h)']], String(!!a[k]));
         else if (Array.isArray(t)) c = sel(t, a[k] ?? '');
         else c = inp({ type: t === 'date' ? 'date' : t === 'number' ? 'number' : 'text', value: a[k] ?? '' });
         ctrls[k] = c; form.append(field(l, c, ['nom_complet', 'detail_sortie', 'remarque'].includes(k) ? 'wide' : ''));
@@ -90,7 +91,7 @@ export function openAgent(id, tab = 'fiche') {
       b.replaceChildren(form);
       const save = h('button', { class: 'btn pri' }, id ? 'Enregistrer les modifications' : 'Créer la fiche');
       save.onclick = async () => {
-        const row = {}; for (const [k, , t] of FIELDS) { if (!ctrls[k]) continue; let v = ctrls[k].value.trim?.() ?? ctrls[k].value; if (v === '') v = null; else if (t === 'hs') v = v === 'true'; else if (t === 'number' || t === 'dep' || t === 'eq') v = isNaN(+v) ? v : Number(v); row[k] = v; }
+        const row = {}; for (const [k, , t] of FIELDS) { if (!ctrls[k]) continue; let v = ctrls[k].value.trim?.() ?? ctrls[k].value; if (t === 'jn') v = v === 'true'; else if (v === '') v = null; else if (t === 'hs') v = v === 'true'; else if (t === 'number' || t === 'dep' || t === 'eq') v = isNaN(+v) ? v : Number(v); row[k] = v; }
         if (!row.nom_complet) { toast('Le nom est obligatoire.', 'bad'); return; }
         if (row.statut === 'Actif') { row.date_sortie = null; row.motif_sortie = null; }
         save.disabled = true;
@@ -148,6 +149,7 @@ export function groupEdit(ids, done) {
     if (t === 'dep') ctl = sel([['', '— vider —'], ...S.departements.map((x) => [String(x.id), x.nom])], '');
     else if (t === 'eq') ctl = sel([['', '— vider —'], ...S.equipes.map((x) => [String(x.id), `${S.departements.find((d) => d.id === x.departement_id)?.nom || ''} · ${x.nom}`])], '');
     else if (t === 'hs') ctl = sel([['', 'Automatique (non pour les cadres)'], ['true', 'Oui'], ['false', 'Non']], '');
+    else if (t === 'jn') ctl = sel([['false', 'Jour uniquement (horaire de l\'équipe)'], ['true', 'Jour-nuit 4 D / 4 N (D 9h–21h, N 21h–9h)']], 'true');
     else if (Array.isArray(t)) ctl = sel(t.map((v) => (v === '' ? ['', '— vider —'] : v)), '');
     else ctl = inp({ type: t === 'date' ? 'date' : t === 'number' ? 'number' : 'text', placeholder: 'Laisser vide pour effacer la valeur' });
     slot.replaceChildren(field('Nouvelle valeur — ' + l, ctl)); };
@@ -157,7 +159,7 @@ export function groupEdit(ids, done) {
       h('div', { class: 'callout', style: 'grid-column:1/-1;max-height:120px;overflow:auto;font-size:12.5px' }, noms.join(', '))),
     actions: [{ label: 'Annuler' }, { label: `Appliquer à ${ids.length} agent(s)`, cls: 'pri', run: async () => {
       const [k, , t] = defs.find((f) => f[0] === fieldS.value);
-      let v = ctl.value.trim?.() ?? ctl.value; if (v === '') v = null; else if (t === 'hs') v = v === 'true'; else if (t === 'number' || t === 'dep' || t === 'eq') v = isNaN(+v) ? v : Number(v);
+      let v = ctl.value.trim?.() ?? ctl.value; if (t === 'jn') v = v === 'true'; else if (v === '') v = null; else if (t === 'hs') v = v === 'true'; else if (t === 'number' || t === 'dep' || t === 'eq') v = isNaN(+v) ? v : Number(v);
       const patch = { [k]: v };
       if (k === 'departement_id') patch.equipe_id = null; // l'ancienne équipe n'appartient plus au nouveau département
       if (k === 'equipe_id' && v != null) { const e = S.equipes.find((x) => x.id === v); if (e) patch.departement_id = e.departement_id; }

@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { S, loadAll } from '../store.js';
 import { h, icon, table, tag, modal, field, sel, inp, toast, confirmDlg, errMsg } from '../ui.js';
 import { exportBackup } from '../xl.js';
+import { horaireJourNuit } from '../calc.js';
 
 let sec = 'users';
 export async function render(root) {
@@ -51,9 +52,21 @@ export async function render(root) {
     const rs = S.modeles.map((m) => ({ ...m, dep: S.departements.find((d) => d.id === m.departement_id)?.nom || '', eq: S.equipes.find((e) => e.id === m.equipe_id)?.nom || '' }));
     body.replaceChildren(h('div', { class: 'toolbar' }, h('div', { style: 'color:var(--mute)' }, 'Horaire appliqué aux codes D et N. Priorité : équipe, puis département, puis horaire par défaut. Un horaire différent peut toujours être saisi pour un jour précis dans la grille.'),
       h('span', { class: 'sp' }), h('button', { class: 'btn pri', onclick: () => poste() }, icon('plus'), 'Ajouter un horaire')),
+      (() => { const J = horaireJourNuit(), n = S.agents.filter((a) => a.jour_nuit && a.statut !== 'Sorti').length, t5 = (x) => String(x).slice(0, 5);
+        return h('div', { class: 'callout', style: 'margin:0 0 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap' },
+          h('div', {}, h('b', {}, 'Groupe jour-nuit (4 D / 4 N) — '), `D ${t5(J.D.debut)} → ${t5(J.D.fin)}, N ${t5(J.N.debut)} → ${t5(J.N.fin)}, pause ${J.D.pause} h · ${n} agent(s). Ces horaires passent avant ceux de l'équipe. Un agent se rattache au groupe dans sa fiche (« Groupe horaire »).`),
+          h('span', { class: 'sp' }), h('button', { class: 'btn sm', onclick: () => editJN() }, 'Modifier')); })(),
       table([{ k: 'portee', l: 'S\'applique à', v: (m) => (m.eq ? 2 : m.dep ? 1 : 0) + m.dep + m.eq, f: (m) => m.eq ? `${m.dep} › ${m.eq}` : m.dep || h('b', {}, 'Par défaut (tout le site)') }, { k: 'poste', l: 'Poste', f: (m) => m.poste === 'D' ? 'Jour (D)' : 'Nuit (N)' },
         { k: 'debut', l: 'Début', f: (m) => String(m.debut).slice(0, 5) }, { k: 'fin', l: 'Fin', f: (m) => String(m.fin).slice(0, 5) }, { k: 'pause', l: 'Pause (h)', cls: 'n' },
         { k: 'x', l: '', ns: 1, f: (m) => h('span', { style: 'display:flex;gap:6px;justify-content:flex-end' }, h('button', { class: 'btn sm', onclick: () => poste(m) }, 'Modifier'), (m.departement_id || m.equipe_id) ? h('button', { class: 'btn sm red', onclick: async () => { if (await confirmDlg('Supprimer cet horaire ?', 'Les agents concernés reprendront l\'horaire du niveau supérieur.', 'Supprimer')) { await api.del('modeles_poste', { id: m.id }); await loadAll(); postes(); } } }, 'Supprimer') : '') }], rs, { sort: { k: 'portee', d: 1 } }));
+  }
+  function editJN() {
+    const J = horaireJourNuit(), t5 = (x) => String(x).slice(0, 5);
+    const dd = inp({ type: 'time', value: t5(J.D.debut) }), df = inp({ type: 'time', value: t5(J.D.fin) }), nd = inp({ type: 'time', value: t5(J.N.debut) }), nf = inp({ type: 'time', value: t5(J.N.fin) }), pa = inp({ type: 'number', step: '0.25', value: J.D.pause });
+    modal({ title: 'Horaires du groupe jour-nuit', body: h('div', { class: 'grid-form' }, field('Jour (D) — début', dd), field('Jour (D) — fin', df), field('Nuit (N) — début', nd), field('Nuit (N) — fin', nf), field('Pause (h)', pa)),
+      actions: [{ label: 'Annuler' }, { label: 'Enregistrer', cls: 'pri', run: async () => {
+        const v = { D: { debut: dd.value, fin: df.value, pause: +pa.value }, N: { debut: nd.value, fin: nf.value, pause: +pa.value } };
+        await api.upsert('parametres', [{ cle: 'horaire_jour_nuit', valeur: v, libelle: 'Horaires du groupe jour-nuit (4 D / 4 N)' }], 'cle'); await loadAll(); postes(); } }] });
   }
   function poste(m) {
     const dep = sel([['', 'Tout le site (défaut)'], ...S.departements.map((d) => [String(d.id), d.nom])], m?.departement_id != null ? String(m.departement_id) : '');

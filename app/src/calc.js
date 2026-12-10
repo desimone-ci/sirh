@@ -160,8 +160,13 @@ export function periodOvertime(agent, pmap, period, ctx) {
 }
 
 /** Résolution du modèle de poste : équipe > département > défaut. */
+// Horaires du groupe « jour-nuit » (4 D / 4 N) : D 9 h – 21 h, N 21 h – 9 h, pause 1 h (paramètre horaire_jour_nuit)
+let HJN = { D: { debut: '09:00', fin: '21:00', pause: 1 }, N: { debut: '21:00', fin: '09:00', pause: 1 } };
+export function setHoraireJourNuit(v) { if (v && v.D && v.N) HJN = v; }
+export const horaireJourNuit = () => HJN;
 export function modeleResolver(modeles) {
   return (agent) => (poste) =>
+    (agent?.jour_nuit && HJN[poste] ? { poste, ...HJN[poste], jour_nuit: true } : null) ||
     modeles.find((m) => m.poste === poste && m.equipe_id && m.equipe_id === agent.equipe_id) ||
     modeles.find((m) => m.poste === poste && !m.equipe_id && m.departement_id && m.departement_id === agent.departement_id) ||
     modeles.find((m) => m.poste === poste && !m.equipe_id && !m.departement_id);

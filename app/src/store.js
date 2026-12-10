@@ -1,6 +1,6 @@
 // Cache des données de référence, partagé par tous les écrans.
 import { api } from './api.js';
-import { congeStatus, contratStatus, modeleResolver, periodOf, today, pd, iso, addDays } from './calc.js';
+import { congeStatus, contratStatus, modeleResolver, periodOf, today, pd, iso, addDays, setHoraireJourNuit } from './calc.js';
 
 export const S = {
   user: null, agents: [], departements: [], equipes: [], codes: {}, codeList: [], modeles: [], params: {}, feries: new Map(), conges: [], periodes: [],
@@ -18,6 +18,7 @@ export async function loadAll() {
   Object.assign(S, { agents, departements, equipes, modeles, conges, periodes });
   S.codeList = codes; S.codes = Object.fromEntries(codes.map((c) => [c.code, c]));
   S.params = Object.fromEntries(params.map((p) => [p.cle, typeof p.valeur === 'string' ? safeJSON(p.valeur) : p.valeur]));
+  setHoraireJourNuit(S.params.horaire_jour_nuit);
   S.feries = new Map(feries.map((f) => [String(f.jour).slice(0, 10), f.libelle]));
   const sd = Number(S.params.periode_jour_debut || 16); S.period = periodOf(today(), sd);
   derive(); S.loaded = true; emit();

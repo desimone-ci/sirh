@@ -76,7 +76,7 @@ export async function render(root) {
     rows.forEach((a, ri) => {
       if (a._eq !== lastEq) { lastEq = a._eq; html += `<tr class="grp"><td class="sticky">${esc(a._eq || 'Sans équipe')}</td><td colspan="${days.length + 5}"></td></tr>`; }
       const lk = isLocked(days[0], a.departement_id);
-      html += `<tr data-r="${ri}"><td class="sticky agent" data-a="${esc(a.id)}" title="${esc(a.nom_complet)} — ${esc(a.fonction || '')}"><small>${esc(a.matricule || '—')}</small>${esc(a.nom_complet)}</td>`;
+      html += `<tr data-r="${ri}"><td class="sticky agent" data-a="${esc(a.id)}" title="${esc(a.nom_complet)} — ${esc(a.fonction || '')}${a.jour_nuit ? ' — groupe jour-nuit (D 9h–21h, N 21h–9h)' : ''}"><small>${esc(a.matricule || '—')}</small>${esc(a.nom_complet)}${a.jour_nuit ? '<span class="jn">J/N</span>' : ''}</td>`;
       const pmap = pm.get(a.id);
       days.forEach((d, ci) => { const p = pmap?.get(d); const c = p ? S.codes[p.code] : null; const fe = S.feries.has(d), we = new Date(d + 'T00:00:00Z').getUTCDay() === 0;
         const ov = p && (p.debut || p.fin || p.heures != null || p.pause != null || p.note);
